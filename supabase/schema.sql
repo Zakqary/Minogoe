@@ -5829,7 +5829,7 @@ $$;
 
 -- ---------- Phase 65: Mino combining, lifetime Mino-coin stat, garden coin leaderboard ----------
 
--- Sacrifices exactly 20 of the caller's own Minos (any stage, planted or
+-- Sacrifices exactly 10 of the caller's own Minos (any stage, planted or
 -- not - the picker is the player's choice, not restricted to seeds only)
 -- for one sealed seed pack. A straight delete, not a dig-up/reset - these
 -- Minos are gone for good. profiles.companion_mino_id has an existing
@@ -5849,15 +5849,15 @@ begin
   if uid is null then
     raise exception 'Not authenticated';
   end if;
-  if p_mino_ids is null or array_length(p_mino_ids, 1) <> 20 then
-    raise exception 'Combining requires exactly 20 Minos';
+  if p_mino_ids is null or array_length(p_mino_ids, 1) <> 10 then
+    raise exception 'Combining requires exactly 10 Minos';
   end if;
-  if (select count(distinct x) from unnest(p_mino_ids) x) <> 20 then
+  if (select count(distinct x) from unnest(p_mino_ids) x) <> 10 then
     raise exception 'Duplicate Mino selected';
   end if;
 
   select count(*) into owned_count from public.minos where id = any(p_mino_ids) and user_id = uid;
-  if owned_count <> 20 then
+  if owned_count <> 10 then
     raise exception 'One or more selected Minos are not yours';
   end if;
 

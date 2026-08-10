@@ -8,7 +8,9 @@ function showGardenError(message) {
   if (el) el.textContent = message;
 }
 
-// ---------- Combine mode (20 Minos -> 1 sealed seed pack) ----------
+// ---------- Combine mode (COMBINE_COUNT Minos -> 1 sealed seed pack) ----------
+// Must match combine_minos()'s own hardcoded requirement in schema.sql.
+const COMBINE_COUNT = 10;
 // Module-level rather than threaded through render()'s call chain - only
 // ever meaningfully read/written from garden.js's own top-level handlers
 // (toggle/select/confirm/cancel), all of which just call renderGardenPage()
@@ -173,19 +175,21 @@ function gardenLeaderboardHtml(rows) {
   `;
 }
 
-// Purely a display reorder of the PLANTED array before it's sliced into
-// fixed pot slots - plant_seed()/dig_up_mino() never target a specific pot
-// INDEX (a pot slot's position is cosmetic, not a stored identity), so
-// changing which planted Mino lands in which slot has no effect beyond
-// what's rendered.
+// Purely a display reorder, applied to BOTH the planted array (before it's
+// sliced into fixed pot slots - plant_seed()/dig_up_mino() never target a
+// specific pot INDEX, a slot's position is cosmetic, not a stored identity)
+// and the unplanted seed inventory list - one shared preference, not two
+// separate controls, so picking "Highest Coin %" reorders everything at
+// once. Dedicated classes rather than reusing the private-room settings
+// panel's .mode-btn/.room-setting-toggle - those are sized for a fixed
+// 160px-wide settings row and were overflowing/overlapping the Mino cards
+// below when reused here for much longer button labels.
 function sortToggleHtml() {
   return `
     <div class="garden-sort-toggle">
-      <span class="room-setting-name">Sort</span>
-      <div class="mode-buttons room-setting-toggle">
-        <button type="button" class="mode-btn${gardenSortMode === 'default' ? ' active' : ''}" id="gardenSortDefaultBtn">Plant Order</button>
-        <button type="button" class="mode-btn${gardenSortMode === 'coinRate' ? ' active' : ''}" id="gardenSortCoinBtn">Highest Coin %</button>
-      </div>
+      <span class="garden-sort-label">Sort</span>
+      <button type="button" class="garden-sort-btn${gardenSortMode === 'default' ? ' active' : ''}" id="gardenSortDefaultBtn">Plant Order</button>
+      <button type="button" class="garden-sort-btn${gardenSortMode === 'coinRate' ? ' active' : ''}" id="gardenSortCoinBtn">Highest Coin %</button>
     </div>
   `;
 }
@@ -196,13 +200,13 @@ function sortToggleHtml() {
 // planted or unplanted Minos can be picked for a combine.
 function combineBarHtml() {
   if (!combineMode) {
-    return `<button type="button" class="garden-combine-toggle-btn" id="combineModeBtn">Combine 20 Minos &rarr; 1 Seed Pack</button>`;
+    return `<button type="button" class="garden-combine-toggle-btn" id="combineModeBtn">Combine ${COMBINE_COUNT} Minos &rarr; 1 Seed Pack</button>`;
   }
   const count = combineSelection.size;
   return `
     <div class="garden-combine-bar">
-      <span>${count}/20 Minos selected</span>
-      <button type="button" class="garden-combine-confirm-btn" id="combineConfirmBtn" ${count === 20 ? '' : 'disabled'}>Combine</button>
+      <span>${count}/${COMBINE_COUNT} Minos selected</span>
+      <button type="button" class="garden-combine-confirm-btn" id="combineConfirmBtn" ${count === COMBINE_COUNT ? '' : 'disabled'}>Combine</button>
       <button type="button" class="garden-combine-cancel-btn" id="combineCancelBtn">Cancel</button>
     </div>
   `;
@@ -248,15 +252,18 @@ async function renderGardenPage() {
 
   const all = minos || [];
   let planted = all.filter((m) => m.planted);
-  const seeds = all.filter((m) => !m.planted);
+  let seeds = all.filter((m) => !m.planted);
   const potCount = profile.garden_pot_count;
   const canPlant = planted.length < potCount;
   const companionId = profile.companion_mino_id || null;
   const companionMino = companionId ? all.find((m) => m.id === companionId) || null : null;
   const packCount = profile.unopened_seed_packs || 0;
 
+  // One shared preference applies to both lists - see sortToggleHtml()'s
+  // own comment for why this isn't two separate controls.
   if (gardenSortMode === 'coinRate') {
     planted = [...planted].sort((a, b) => b.coin_drop_rate - a.coin_drop_rate);
+    seeds = [...seeds].sort((a, b) => b.coin_drop_rate - a.coin_drop_rate);
   }
 
   const pots = [];
@@ -277,11 +284,9 @@ async function renderGardenPage() {
         ${gardenStatsHtml(planted.length, potCount, seeds.length + packCount, companionMino, lifetimeMinoCoins || 0)}
 
         ${combineBarHtml()}
+        ${sortToggleHtml()}
 
-        <div class="garden-section-header">
-          <h3>Your Garden</h3>
-          ${sortToggleHtml()}
-        </div>
+        <h3>Your Garden</h3>
         <div class="garden-pots">${pots.join('')}</div>
 
         <h3>Seed Inventory</h3>
@@ -422,8 +427,8 @@ function wireGardenButtons() {
       if (combineSelection.has(id)) {
         combineSelection.delete(id);
       } else {
-        if (combineSelection.size >= 20) {
-          showGardenError('You can only select 20 Minos to combine.');
+        if (combineSelection.size >= COMBINE_COUNT) {
+          showGardenError(`You can only select ${COMBINE_COUNT} Minos to combine.`);
           return;
         }
         combineSelection.add(id);
@@ -434,12 +439,12 @@ function wireGardenButtons() {
   }
 
   document.getElementById('combineConfirmBtn')?.addEventListener('click', async (e) => {
-    if (combineSelection.size !== 20) return;
+    if (combineSelection.size !== COMBINE_COUNT) return;
     const ids = [...combineSelection];
     const companionId = Auth.getProfile()?.companion_mino_id || null;
     const includesCompanion = companionId && combineSelection.has(companionId);
     const warning = includesCompanion ? 'This includes your current companion Mino, who will be lost. ' : '';
-    if (!window.confirm(`${warning}Combine these 20 Minos into 1 sealed seed pack? This cannot be undone.`)) return;
+    if (!window.confirm(`${warning}Combine these ${COMBINE_COUNT} Minos into 1 sealed seed pack? This cannot be undone.`)) return;
     showGardenError('');
     e.target.disabled = true;
     const { error } = await supabaseClient.rpc('combine_minos', { p_mino_ids: ids });

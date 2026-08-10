@@ -88,6 +88,18 @@ function getOrCreateLiveGame(roomCode) {
       hostPlayerNum: null,
       players: { host: null, joiner: null },
       spectators: new Set(),
+      // Minigame duels only (mode === 'duel') - a duel has no per-piece
+      // move log to replay at all (each side plays a fully local,
+      // independently-seeded copy of a minigame, see duel.js's own top
+      // comment), so it's spectated as a live board SNAPSHOT feed instead:
+      // duelRoundInfo is which minigame/round is currently being played,
+      // duelBoards holds each side's latest board (keyed 1|2, matching
+      // hostPlayerNum's convention - see resolvedLivePlayers()), and the
+      // duelPlayerNWins pair is the running best-of-3 series score.
+      duelRoundInfo: null, // { roundIndex, mode, suddenDeath }
+      duelPlayer1Wins: 0,
+      duelPlayer2Wins: 0,
+      duelBoards: { 1: null, 2: null }, // side -> { board, voidMask, boardSize, scoreText }
     };
     liveGames.set(roomCode, game);
   }
@@ -204,7 +216,11 @@ const httpServer = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && req.url === '/live-games') {
     const regular = [...liveGames.entries()]
-      .filter(([, game]) => game.moveLog.length > 0) // skip games that haven't had a real move yet
+      // Skip games that haven't actually started yet - a real move for the
+      // territory/ffa game, or (duel matches, which never have a move log
+      // at all - see getOrCreateLiveGame()'s own comment) the first
+      // round's info having actually arrived.
+      .filter(([, game]) => game.moveLog.length > 0 || game.duelRoundInfo)
       .map(([matchId, game]) => {
         const players = resolvedLivePlayers(game);
         return {
@@ -214,6 +230,7 @@ const httpServer = http.createServer((req, res) => {
           player2: players[2],
           moveCount: game.moveLog.length,
           startedAt: game.startedAt,
+          duelRoundInfo: game.duelRoundInfo,
         };
       });
     // FFA entries get a `players` array (seat-indexed) instead of the
@@ -614,13 +631,33 @@ wss.on('connection', (socket) => {
           if (user && user.id === msg.userId) userId = user.id;
         }
 
+        // A private room's mode is 'private' (the normal territory board
+        // game) unless the CREATOR explicitly asked for something else -
+        // currently only 'duel' (a friend-vs-friend minigame duel over a
+        // room code instead of random ELO matchmaking, see duel.js's
+        // startDuelPrivate()). Once a room exists, its mode is fixed by
+        // whoever created it - a second joiner's own msg.mode is ignored,
+        // same "first writer wins" precedent pairSockets() already
+        // establishes for queue mode.
+        const requestedMode = msg.mode === 'duel' ? 'duel' : 'private';
         let room = rooms.get(roomCode);
         if (!room) {
-          room = { mode: 'private', slots: [] };
+          room = { mode: requestedMode, slots: [] };
           rooms.set(roomCode, room);
         }
         if (room.slots.length >= 2) {
           socket.send(JSON.stringify({ type: 'full' }));
+          return;
+        }
+
+        // A duel match needs a real, verified player id on both sides -
+        // submit_duel_result() has nowhere to record a guest's result, and
+        // the whole point is a real head-to-head ELO match between two
+        // accounts. duel.js's own client already refuses to even attempt
+        // this without being signed in first; this is just the server-side
+        // backstop for a stray/hand-crafted request that skips that check.
+        if (room.mode === 'duel' && !userId) {
+          socket.send(JSON.stringify({ type: 'queue-error', message: 'Sign in first to duel a friend.' }));
           return;
         }
 
@@ -651,7 +688,7 @@ wss.on('connection', (socket) => {
 
         if (room.slots.length === 2) {
           for (const s of room.slots) {
-            s.socket.send(JSON.stringify({ type: 'ready', mode: 'private' }));
+            s.socket.send(JSON.stringify({ type: 'ready', mode: room.mode }));
           }
         }
       } finally {
@@ -1017,6 +1054,55 @@ wss.on('connection', (socket) => {
       return;
     }
 
+    // ---- Minigame duel live-spectate feed - see getOrCreateLiveGame()'s
+    // own comment for why this is a snapshot feed, not a move log. Sent by
+    // BOTH playing clients (never just the host) alongside their real P2P
+    // traffic, fire-and-forget exactly like the territory game's
+    // live-game-move above - a lost or malformed message here only ever
+    // means spectators miss one update, the actual match is unaffected.
+    if (msg.type === 'duel-live-round') {
+      const roomCode = socketRoom.get(socket);
+      const game = roomCode && liveGames.get(roomCode);
+      if (!game) return;
+      game.duelRoundInfo = {
+        roundIndex: Math.max(1, Number(msg.roundIndex) || 1),
+        mode: String(msg.mode || '').slice(0, 20),
+        suddenDeath: !!msg.suddenDeath,
+      };
+      game.duelBoards = { 1: null, 2: null }; // a fresh round - last round's boards no longer apply
+      broadcastToSpectators(game, { type: 'duel-spectate-round', ...game.duelRoundInfo });
+      return;
+    }
+
+    if (msg.type === 'duel-live-board') {
+      const roomCode = socketRoom.get(socket);
+      const room = roomCode && rooms.get(roomCode);
+      const game = roomCode && liveGames.get(roomCode);
+      if (!room || !game) return;
+      const slot = room.slots.find((s) => s.socket === socket);
+      if (!slot) return;
+      const side = slot.isHost ? 1 : 2;
+      const snapshot = {
+        board: Array.isArray(msg.board) ? msg.board : [],
+        voidMask: Array.isArray(msg.voidMask) ? msg.voidMask : [],
+        boardSize: Number(msg.boardSize) || 12,
+        scoreText: typeof msg.scoreText === 'string' ? msg.scoreText.slice(0, 200) : '',
+      };
+      game.duelBoards[side] = snapshot;
+      broadcastToSpectators(game, { type: 'duel-spectate-board', side, ...snapshot });
+      return;
+    }
+
+    if (msg.type === 'duel-live-score') {
+      const roomCode = socketRoom.get(socket);
+      const game = roomCode && liveGames.get(roomCode);
+      if (!game) return;
+      game.duelPlayer1Wins = Number(msg.player1Wins) || 0;
+      game.duelPlayer2Wins = Number(msg.player2Wins) || 0;
+      broadcastToSpectators(game, { type: 'duel-spectate-score', player1Wins: game.duelPlayer1Wins, player2Wins: game.duelPlayer2Wins });
+      return;
+    }
+
     if (msg.type === 'spectate-join') {
       const matchId = String(msg.matchId || '').trim().toUpperCase().slice(0, MAX_ROOM_CODE_LENGTH);
       const game = liveGames.get(matchId);
@@ -1041,6 +1127,14 @@ wss.on('connection', (socket) => {
         player1: players[1],
         player2: players[2],
         startedAt: game.startedAt,
+        // Always present (null/0 for a non-duel game) rather than only
+        // conditionally included - spectate.js's isDuel branch (driven by
+        // its own ?duel= URL param) decides whether these matter, not
+        // their mere presence.
+        duelRoundInfo: game.duelRoundInfo,
+        duelPlayer1Wins: game.duelPlayer1Wins,
+        duelPlayer2Wins: game.duelPlayer2Wins,
+        duelBoards: game.duelBoards,
       }));
       return;
     }

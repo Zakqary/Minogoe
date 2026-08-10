@@ -661,6 +661,19 @@ h2, h3 {
   line-height: 1.6;
 }
 
+.duel-spectate-score {
+  font-weight: 700;
+  color: var(--accent);
+  margin: 0 6px;
+}
+
+.duel-spectate-watch-toggle {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+
 .replay-controls {
   display: flex;
   gap: 8px;

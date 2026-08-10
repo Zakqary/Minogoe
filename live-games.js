@@ -20,6 +20,7 @@ function liveGamesModeLabel(mode) {
   if (mode === 'casual') return 'Casual';
   if (mode === 'private') return 'Direct Connect';
   if (mode === 'ffa') return 'Free-For-All';
+  if (mode === 'duel') return 'Minigame Duel';
   return mode || '';
 }
 
@@ -57,11 +58,22 @@ async function refreshLiveGames() {
 
   const rows = games.map((g) => {
     const isFfaRow = g.mode === 'ffa';
+    const isDuelRow = g.mode === 'duel';
+    // A duel match has no equivalent self-exclusion check available here -
+    // duel.js's own Net3/matchId only exists inside its iframe (see
+    // duel.html), never on this parent page's top level like Net/NetFfa
+    // are. Not actually a real gap in practice though: this panel lives
+    // inside #lobbyView, which showDuelView() hides completely for the
+    // whole rest of a duel you're actively playing (see
+    // updateLobbyGameVisibility()'s own duelView guard) - you can never
+    // actually be looking at this panel while a duel of your own is live.
     const isMine = isFfaRow
       ? (myFfaMatchId && g.matchId === myFfaMatchId)
-      : (myMatchId && g.matchId === myMatchId);
+      : (!isDuelRow && myMatchId && g.matchId === myMatchId);
     const spectateUrl = isFfaRow
       ? `spectate.html?ffa=${encodeURIComponent(g.matchId)}`
+      : isDuelRow
+      ? `spectate.html?duel=${encodeURIComponent(g.matchId)}`
       : `spectate.html?match=${encodeURIComponent(g.matchId)}`;
     const action = isMine
       ? '<span class="live-game-mine">Your game</span>'
@@ -69,11 +81,19 @@ async function refreshLiveGames() {
     const playersText = isFfaRow
       ? (g.players || []).map((p) => escapeHtml(liveGamesPlayerName(p))).join(', ')
       : `${escapeHtml(liveGamesPlayerName(g.player1))} <span class="live-game-vs">vs</span> ${escapeHtml(liveGamesPlayerName(g.player2))}`;
+    // A duel has no move-by-move log at all (see server.js's own comment
+    // on why it's spectated as a live board snapshot feed instead) - "move
+    // N" would always read 0 and mean nothing, so show its round/mode
+    // instead, using the same fields live-games.js's /live-games endpoint
+    // already forwards generically off the room's liveGame record.
+    const metaText = isDuelRow
+      ? (g.duelRoundInfo ? `${g.duelRoundInfo.suddenDeath ? 'Sudden Death' : `Round ${g.duelRoundInfo.roundIndex} of 3`}` : 'Starting...')
+      : `move ${Number(g.moveCount) || 0}`;
     return `
     <div class="live-game-row">
       <div class="live-game-players">${playersText}</div>
       <div class="live-game-meta">
-        <span>${escapeHtml(liveGamesModeLabel(g.mode))} &middot; move ${Number(g.moveCount) || 0}</span>
+        <span>${escapeHtml(liveGamesModeLabel(g.mode))} &middot; ${escapeHtml(metaText)}</span>
         ${action}
       </div>
     </div>

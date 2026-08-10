@@ -32,7 +32,7 @@ const duelState = {
   isHost: false,
   opponent: { userId: null, username: 'Opponent', eloRating: 1200 },
   usedModes: [],            // regular-round modes already played (no repeats until sudden death)
-  currentRound: null,       // { roundIndex, mode, seed, secondarySeed, startAtEpochMs, suddenDeath }
+  currentRound: null,       // { roundIndex, mode, seed, secondarySeed, durationMs, suddenDeath }
   myWins: 0, oppWins: 0, ties: 0,
   history: [],              // [{ roundIndex, mode, winner: 'me'|'opp'|'tie', suddenDeath }]
   myResult: null,
@@ -72,6 +72,7 @@ function setBanner(msg) { document.getElementById('spBanner').textContent = msg;
 window.addEventListener('message', (e) => {
   if (e.origin !== PARENT_ORIGIN || !e.data || typeof e.data !== 'object') return;
   if (e.data.type === 'start-duel-queue') startDuelQueue();
+  if (e.data.type === 'start-duel-private') startDuelPrivate(e.data.room);
 });
 
 // Renders a player's avatar/username/title/companion mino - reuses
@@ -108,6 +109,38 @@ function startDuelQueue() {
     onPeerLeft: handlePeerLeft,
     onOpponentDisconnected: handleOpponentDisconnected,
     onOpponentTimeout: handleOpponentTimeout,
+    onConnectionStale: () => {},
+  });
+}
+
+// A friend-vs-friend duel over a private room code instead of random ELO
+// matchmaking - triggered from game.js's private-room "Minigame Duel" game
+// type (see its own beginPrivateDuel()), which generates the room code and
+// relays it to the joiner over the regular private room's own already-
+// established connection before either side gets here. Everything past
+// connect() (handleReady/handleData/round scheduling/result submission) is
+// completely unaware of how the two sides found each other - a private duel
+// and a queued one are indistinguishable from here on.
+function startDuelPrivate(room) {
+  const user = Auth.getUser();
+  if (!user) { setQueueStatus('Sign in (top right) first to duel a friend.'); return; }
+  // No duelEloRating in this joinMessage, unlike startDuelQueue()'s - a
+  // private room is paired by room CODE, never by closest-ELO search, so
+  // the server has no use for it here (handleReady() below reads the real
+  // current duel_elo_rating fresh from Auth.getProfile() for both the
+  // queued and private paths either way).
+  queueing = true;
+  setQueueStatus('Connecting to your friend...');
+  Net3.connect({
+    serverUrl: DUEL_SIGNALING_SERVER_URL,
+    joinMessage: { type: 'join', room, mode: 'duel', userId: user.id, accessToken: Auth.getAccessToken() },
+    onStatus: setQueueStatus,
+    onReady: handleReady,
+    onData: handleData,
+    onPeerLeft: handlePeerLeft,
+    onOpponentDisconnected: handleOpponentDisconnected,
+    onOpponentTimeout: handleOpponentTimeout,
+    onRoomFull: () => setQueueStatus('That room is already full.'),
     onConnectionStale: () => {},
   });
 }
@@ -159,7 +192,23 @@ async function handleReady() {
     avatarId: profile?.avatar_id ?? null, titleId: profile?.title_id ?? null, companion: profile?.companion ?? null,
   });
 
+  // Registers this match for third-party spectating (spectate.html, listed
+  // via the Live Games panel) - sent over the signaling socket, not the P2P
+  // data channel (see net.js's sendToServer()), same fire-and-forget
+  // pattern game.js's own live-game-start/live-player-info already use for
+  // the territory game. Each side sends its OWN identity independently
+  // (matching game.js's precedent); live-game-start (which actually
+  // registers the room) is host-only, matching newGame()'s own precedent,
+  // and fires once here since a duel never "rematches" into the same live
+  // game the way the territory game can - a new duel is always a whole new
+  // room/match id.
+  Net3.sendToServer({
+    type: 'live-player-info', username: profile?.username || null,
+    avatarId: profile?.avatar_id ?? null, titleId: profile?.title_id ?? null,
+  });
+
   if (duelState.isHost) {
+    Net3.sendToServer({ type: 'live-game-start', boardSize: BOARD_SIZE, boardShape: null, initialHand: [], hostPlayerNum: 1 });
     setBanner('Opponent found! Setting up round 1...');
     startNextRound(false);
   } else {
@@ -227,13 +276,15 @@ function startNextRound(suddenDeath) {
   const roundIndex = duelState.history.length + 1;
   const seed = Math.floor(Math.random() * 0xFFFFFFFF);
   const secondarySeed = Math.floor(Math.random() * 0xFFFFFFFF);
-  // Every mode gets at least PRE_ROUND_ANNOUNCEMENT_MS so the big "what
-  // you're about to play" announcement (see showRoundAnnouncement()) is
-  // actually readable - 250ms was never enough to register anything before
-  // the round just started underneath you. Speedrun/Puzzle keep their
-  // longer, real 5s pre-race countdown on top of that.
-  const startAtEpochMs = Date.now() + (COUNTDOWN_MODES.has(mode) ? 5000 : PRE_ROUND_ANNOUNCEMENT_MS);
-  const roundInfo = { roundIndex, mode, seed, secondarySeed, startAtEpochMs, suddenDeath };
+  // A plain RELATIVE duration, not an absolute startAtEpochMs - see
+  // beginRound()'s own comment for why. Every mode gets at least
+  // PRE_ROUND_ANNOUNCEMENT_MS so the big "what you're about to play"
+  // announcement (see showRoundAnnouncement()) is actually readable - 250ms
+  // was never enough to register anything before the round just started
+  // underneath you. Speedrun/Puzzle keep their longer, real 5s pre-race
+  // countdown on top of that.
+  const durationMs = COUNTDOWN_MODES.has(mode) ? 5000 : PRE_ROUND_ANNOUNCEMENT_MS;
+  const roundInfo = { roundIndex, mode, seed, secondarySeed, durationMs, suddenDeath };
   Net3.send({ type: 'duel-round-start', ...roundInfo });
   beginRound(roundInfo);
 }
@@ -265,6 +316,12 @@ function beginRound(info) {
   duelState.oppResult = null;
   duelState.roundResolved = false;
 
+  // Third-party spectate feed (see handleReady()'s live-game-start comment)
+  // - both sides call beginRound() with the identical info, so both sending
+  // this is a harmless idempotent overwrite server-side, not a duplicate
+  // round.
+  Net3.sendToServer({ type: 'duel-live-round', roundIndex: info.roundIndex, mode: info.mode, suddenDeath: !!info.suddenDeath });
+
   Engine.setMode(info.mode);
   Engine.setRng(Engine.mulberry32(info.seed));
   Engine.setSecondaryRng(Engine.mulberry32(info.secondarySeed));
@@ -272,7 +329,21 @@ function beginRound(info) {
   if (info.mode === 'puzzle') Engine.precomputeAllPuzzleRounds();
 
   updateMatchHeaderUI();
-  const delayMs = Math.max(0, info.startAtEpochMs - Date.now());
+  // A plain relative delay counted from THIS client's own processing time,
+  // not an absolute epoch timestamp computed by the host and compared
+  // against Date.now() here - that used to make the countdown display
+  // skipped or shortened on the non-host side (and on EITHER side after a
+  // reconnect resend, see handleReady()) any time there was real network/
+  // processing latency between the host picking the round and this client
+  // actually reaching this line, since that latency ate directly into the
+  // remaining delay. info.durationMs is just a fixed buffer length - both
+  // sides always get the FULL announcement/countdown regardless of how
+  // long the 'duel-round-start' message took to arrive. This has no
+  // fairness implication: Engine.startRun() stamps its own local
+  // state.startTime independently on each client (see singleplayer.js), so
+  // a race mode's recorded finish time was never measured against a shared
+  // wall-clock start anyway - this delay is pure UX pacing.
+  const delayMs = info.durationMs;
   setBanner(`${info.suddenDeath ? 'Sudden Death' : `Round ${info.roundIndex} of 3`}: ${MODE_LABEL[info.mode]} starting${delayMs > 1000 ? ` in ${Math.ceil(delayMs / 1000)}s...` : '...'}`);
   showRoundAnnouncement(info, delayMs);
 
@@ -332,7 +403,7 @@ function stopRoundTimerDisplay() {
 }
 
 // ---------- Big mid-screen "what you're about to play" announcement ----------
-// Shown for the whole pre-round delay (info.startAtEpochMs) - previously
+// Shown for the whole pre-round delay (info.durationMs) - previously
 // the only indication of the upcoming mode was the small turn-banner text,
 // easy to miss, and non-countdown modes only got a 250ms buffer before the
 // round just started underneath you. This is a full-screen overlay (see
@@ -405,13 +476,16 @@ function computeLiveScoreText(mode, state) {
 function broadcastBoardSnapshot() {
   const s = Engine.state;
   if (!s.running) return;
-  Net3.send({
-    type: 'duel-opponent-board',
-    board: Array.from(s.board),
-    voidMask: Array.from(s.voidMask),
-    boardSize: BOARD_SIZE,
-    scoreText: computeLiveScoreText(s.mode, s),
-  });
+  const board = Array.from(s.board);
+  const voidMask = Array.from(s.voidMask);
+  const scoreText = computeLiveScoreText(s.mode, s);
+  Net3.send({ type: 'duel-opponent-board', board, voidMask, boardSize: BOARD_SIZE, scoreText });
+  // Same snapshot, also relayed to the signaling server (not the P2P data
+  // channel a real opponent reads) for third-party spectators - see
+  // server.js's duel-live-board handler. A spectator watches BOTH boards
+  // live this way, unlike the in-match "spectate your opponent" feature
+  // above (P2P-only, gated on my own round already being finished).
+  Net3.sendToServer({ type: 'duel-live-board', board, voidMask, boardSize: BOARD_SIZE, scoreText });
 }
 
 // Always-visible, mid-round readout of the opponent's current score - runs
@@ -579,6 +653,20 @@ function tryResolveRound() {
     // (a genuine double-DNF tie); otherwise still waiting.
     if (duelState.myResult && duelState.oppResult) {
       finalizeRound(mode, 'tie', duelState.myResult, duelState.oppResult);
+      return;
+    }
+    // The opponent already DNF'd (Speedrun's failRun() - the only race-mode
+    // result that can be completed:false) and I haven't reported anything
+    // yet, meaning I'm still playing with no natural time limit - exactly
+    // the "opponent DNFs and the other player can keep playing forever" bug
+    // report. Give myself the same grace window the non-race branch below
+    // already gives the still-playing side once the OTHER side finishes:
+    // finish within it and I still win outright (the completed:true branch
+    // above resolves that the instant I do); otherwise I'm force-DNF'd too
+    // and the round ties via the branch just above, exactly like a genuine
+    // simultaneous double DNF.
+    if (duelState.oppResult && !duelState.oppResult.completed && !duelState.myResult) {
+      startRaceDnfGraceTimer();
     }
     return;
   }
@@ -626,6 +714,39 @@ function startOpponentFinishGraceTimer() {
   }, OPPONENT_FINISH_GRACE_MS);
 }
 
+// Race-mode counterpart to startOpponentFinishGraceTimer() above - only
+// reached from tryResolveRound() once the opponent has genuinely DNF'd
+// (Speedrun's failRun(), the only race-mode result that can be
+// completed:false) and I haven't reported anything yet. Unlike the non-race
+// grace timer (which ends in a straight forfeit-loss for whoever's still
+// playing, since "finished" there always means a real score, never a DNF),
+// running out this clock here means BOTH sides ended up DNFing, so the
+// fair outcome is a tie, not handing the opponent a win purely because
+// their own run happened to end first. I still get to win outright if I
+// finish in time - tryResolveRound()'s completed:true branch (checked again
+// the moment onMyRoundFinished() re-runs it) resolves that instantly,
+// independent of this timer.
+function startRaceDnfGraceTimer() {
+  if (opponentFinishGraceTimer) return; // already counting down
+  setBanner(`Opponent DNF'd this round! You have ${Math.round(OPPONENT_FINISH_GRACE_MS / 1000)}s to finish, or you DNF too.`);
+  const deadline = Date.now() + OPPONENT_FINISH_GRACE_MS;
+  clearInterval(roundTimerInterval);
+  const el = document.getElementById('duelRoundTimer');
+  const tick = () => {
+    const remainingMs = deadline - Date.now();
+    el.textContent = `DNF in: ${formatClock(Math.max(0, remainingMs))}`;
+  };
+  tick();
+  roundTimerInterval = setInterval(tick, 250);
+  opponentFinishGraceTimer = setTimeout(() => {
+    opponentFinishGraceTimer = null;
+    if (duelState.roundResolved || duelState.myResult) return; // resolved some other way, or I finished just in time
+    duelState.myResult = DNF_PLACEHOLDER;
+    Net3.send({ type: 'duel-round-result', roundIndex: duelState.currentRound.roundIndex, result: DNF_PLACEHOLDER });
+    tryResolveRound();
+  }, OPPONENT_FINISH_GRACE_MS);
+}
+
 // Shared by the manual "Forfeit Round" button and the 60s post-opponent-
 // finish grace timeout - winnerSide is whoever DIDN'T forfeit.
 function resolveRoundAsForfeit(winnerSide) {
@@ -654,6 +775,13 @@ function recordRoundOutcome(mode, winner, suddenDeath) {
   });
   renderHistoryUI();
   updateMatchHeaderUI();
+  // Third-party spectate feed - same absolute player1/player2 framing
+  // submitDuelResult() uses (isHost = player1), so a spectator's score
+  // header stays stable and correct regardless of which side "me"/"opp"
+  // refers to on either playing client.
+  const player1Wins = duelState.isHost ? duelState.myWins : duelState.oppWins;
+  const player2Wins = duelState.isHost ? duelState.oppWins : duelState.myWins;
+  Net3.sendToServer({ type: 'duel-live-score', player1Wins, player2Wins });
 }
 
 // First to 2 round-wins ends the series outright. Otherwise, once 3 regular
@@ -820,7 +948,7 @@ function handlePeerLeft() {
   if (!duelState.active) {
     if (queueing) {
       queueing = false;
-      setQueueStatus('Connection lost. Try queueing again.');
+      setQueueStatus('Connection lost. Try again.');
     }
   }
 }

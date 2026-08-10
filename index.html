@@ -295,7 +295,21 @@
     <div class="room-settings-panel" id="roomSettingsPanel">
       <div class="room-settings-title" id="roomSettingsTitle">Room Settings</div>
 
-      <div class="room-setting-row">
+      <!-- Online private rooms only (see renderRoomSettingsPanel()) - a
+           minigame duel needs two real signed-in accounts over a real
+           connection, so this row is hidden entirely for hotseat/vs Bot,
+           same reasoning as the Timer/Board rows below. Picking "Minigame
+           Duel" here hides every other row on this panel (they're all
+           Territory-only settings) - see renderRoomSettingsPanel(). -->
+      <div class="room-setting-row" id="gameTypeSettingRow">
+        <span class="room-setting-name">Game Type</span>
+        <div class="mode-buttons room-setting-toggle">
+          <button type="button" class="mode-btn active" id="gameTypeTerritoryBtn">Territory</button>
+          <button type="button" class="mode-btn" id="gameTypeDuelBtn">Minigame Duel</button>
+        </div>
+      </div>
+
+      <div class="room-setting-row" id="handSettingRow">
         <span class="room-setting-name">Hand</span>
         <div class="mode-buttons room-setting-toggle">
           <button type="button" class="mode-btn active" id="handModeRandomBtn">Random</button>

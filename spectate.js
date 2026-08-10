@@ -105,6 +105,14 @@ for (const name of Object.keys(BASE_SHAPES)) ORIENTATIONS[name] = generateOrient
 
 const SIGNALING_SERVER_URL = 'wss://minogoe.onrender.com';
 
+// Duplicated from duel.js's own MODE_LABEL - same reasoning as everything
+// else in this file, this page never loads duel.js (it plays the actual
+// minigames, this only ever renders a live board snapshot of one).
+const DUEL_MODE_LABEL = {
+  speedrun: 'Speedrun', eogonim: 'Eogonim', blight: 'Blight', godbot: 'GodBot',
+  curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle',
+};
+
 // ---------- Spectate state ----------
 let boardSize = 12;
 let boardShape = null; // null (square) | 'plus' | 'x' | 'heart'
@@ -125,6 +133,21 @@ let isFfa = false;
 let playerCount = 2;
 let players = [null, null, null, null]; // ffa only, seat-indexed
 const PLAYER_COLORS = ['#5b7fd9', '#d97a52', '#7ec982', '#c96bd6'];
+
+// ---------- Minigame duel spectate state (?duel= URL param only) ----------
+// A duel has no move log to replay at all (see server.js's own comment on
+// getOrCreateLiveGame()'s duelBoards field) - it's watched as a live board
+// SNAPSHOT feed instead, one side at a time via a watch-toggle (see
+// setDuelWatchSide()), never both boards replayed move-by-move the way the
+// regular/ffa view above works.
+let isDuel = false;
+let duelRoundInfo = null; // { roundIndex, mode, suddenDeath } | null before round 1 starts
+let duelPlayer1Wins = 0;
+let duelPlayer2Wins = 0;
+let duelBoards = { 1: null, 2: null }; // side -> { board, voidMask, boardSize, scoreText } | null
+let duelPlayer1 = null;
+let duelPlayer2 = null;
+let duelWatchingSide = 1;
 // Per-player resolved colors for this live game - recomputed once in
 // resetGameState() (game start), same fallback logic as game.js's
 // playerPieceColorHex()/replay.js's resolvedColors.
@@ -363,6 +386,99 @@ function renderAll() {
   document.getElementById('stepInfo').textContent = `Move ${moveLog.length}`;
 }
 
+// ---------- Minigame duel rendering (parallel to the regular renderMeta()/
+// drawBoard()/renderAll() above, but sourced from a live board SNAPSHOT
+// rather than a replayed move log - see the duel state vars' own comment) ----------
+function duelPlayerDisplayName(p, num) {
+  return p ? (p.username || 'Guest') : `Player ${num}`;
+}
+
+function renderDuelMeta() {
+  const el = document.getElementById('spectateMeta');
+  if (status === 'connecting') { el.textContent = 'Connecting...'; return; }
+  if (status === 'not-found') { el.textContent = 'This duel is no longer live - it may have already ended.'; return; }
+  if (status === 'full') { el.textContent = 'Too many people are already watching this duel right now. Try again in a bit.'; return; }
+
+  const statusText = status === 'ended' ? 'Match over' : 'Live';
+  const p1Name = duelPlayerDisplayName(duelPlayer1, 1);
+  const p2Name = duelPlayerDisplayName(duelPlayer2, 2);
+  const p1Html = duelPlayer1
+    ? `${avatarHtml(duelPlayer1.avatarId, 20)} <strong>${escapeHtml(p1Name)}</strong> ${titleBadgeHtml(duelPlayer1.titleId)}`
+    : `<strong>${escapeHtml(p1Name)}</strong>`;
+  const p2Html = duelPlayer2
+    ? `${avatarHtml(duelPlayer2.avatarId, 20)} <strong>${escapeHtml(p2Name)}</strong> ${titleBadgeHtml(duelPlayer2.titleId)}`
+    : `<strong>${escapeHtml(p2Name)}</strong>`;
+  el.innerHTML = `
+    <div>${p1Html} <span class="duel-spectate-score">${duelPlayer1Wins} - ${duelPlayer2Wins}</span> ${p2Html}</div>
+    <div>Minigame Duel &middot; <strong>${statusText}</strong></div>
+  `;
+  document.getElementById('duelWatchP1Btn').textContent = `Watch ${p1Name}`;
+  document.getElementById('duelWatchP2Btn').textContent = `Watch ${p2Name}`;
+}
+
+function renderDuelRoundInfo() {
+  const el = document.getElementById('duelSpectateRoundInfo');
+  if (!duelRoundInfo) { el.textContent = 'Waiting for round 1 to start...'; return; }
+  const label = duelRoundInfo.suddenDeath ? 'Sudden Death' : `Round ${duelRoundInfo.roundIndex} of 3`;
+  el.textContent = `${label}: ${DUEL_MODE_LABEL[duelRoundInfo.mode] || duelRoundInfo.mode}`;
+}
+
+function drawDuelBoard() {
+  const canvas = document.getElementById('duelSpectateBoard');
+  const ctx = canvas.getContext('2d');
+  const snap = duelBoards[duelWatchingSide];
+  const scoreEl = document.getElementById('duelSpectateBoardScore');
+  if (!snap) {
+    canvas.width = TARGET_BOARD_PX;
+    canvas.height = TARGET_BOARD_PX;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    scoreEl.textContent = "Waiting for this player's board...";
+    return;
+  }
+  const size = snap.boardSize;
+  const px = TARGET_BOARD_PX / size;
+  canvas.width = size * px;
+  canvas.height = size * px;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < snap.board.length; i++) {
+    const r = Math.floor(i / size), c = i % size;
+    const voided = snap.voidMask && snap.voidMask[i];
+    const val = snap.board[i];
+    // Same 4-color mapping as duel.js's own in-match renderSpectateSnapshot()
+    // - board values there are never a real player-color id, just a small
+    // fixed palette (empty/filled/two special states), so this is
+    // duplicated verbatim rather than resolving through resolvedColors.
+    ctx.fillStyle = voided ? '#0b0a0e' : val === 0 ? '#1e1b24' : val === 1 ? '#5b7fd9' : val === 3 ? '#8a4a52' : '#74ae82';
+    ctx.fillRect(c * px, r * px, px - 1, px - 1);
+  }
+  scoreEl.textContent = snap.scoreText || '';
+}
+
+function renderDuelAll() {
+  renderDuelMeta();
+  renderDuelRoundInfo();
+  drawDuelBoard();
+}
+
+function resetDuelGameState(msg) {
+  duelRoundInfo = msg.duelRoundInfo || null;
+  duelPlayer1Wins = Number(msg.duelPlayer1Wins) || 0;
+  duelPlayer2Wins = Number(msg.duelPlayer2Wins) || 0;
+  duelBoards = msg.duelBoards || { 1: null, 2: null };
+  duelPlayer1 = msg.player1 || null;
+  duelPlayer2 = msg.player2 || null;
+  status = 'live';
+}
+
+function setDuelWatchSide(side) {
+  duelWatchingSide = side;
+  document.getElementById('duelWatchP1Btn').classList.toggle('active', side === 1);
+  document.getElementById('duelWatchP2Btn').classList.toggle('active', side === 2);
+  drawDuelBoard();
+}
+document.getElementById('duelWatchP1Btn').addEventListener('click', () => setDuelWatchSide(1));
+document.getElementById('duelWatchP2Btn').addEventListener('click', () => setDuelWatchSide(2));
+
 function resetGameState(msg) {
   boardSize = msg.boardSize || 12;
   if (isFfa) {
@@ -401,24 +517,47 @@ function handleSpectateMessage(msg) {
   // protocol it came from.
   const type = msg.type.startsWith('ffa-spectate') ? msg.type.slice(4) : msg.type;
 
+  // Duel-specific live updates - see duel.js's duel-live-round/board/score
+  // sends and server.js's matching duel-spectate-* broadcasts. Only ever
+  // sent for a room whose mode is actually 'duel', so these never fire on
+  // this page unless isDuel is also true.
+  if (type === 'duel-spectate-round') {
+    duelRoundInfo = { roundIndex: msg.roundIndex, mode: msg.mode, suddenDeath: msg.suddenDeath };
+    duelBoards = { 1: null, 2: null };
+    renderDuelRoundInfo();
+    drawDuelBoard();
+    return;
+  }
+  if (type === 'duel-spectate-board') {
+    duelBoards[msg.side] = { board: msg.board, voidMask: msg.voidMask, boardSize: msg.boardSize, scoreText: msg.scoreText };
+    if (msg.side === duelWatchingSide) drawDuelBoard();
+    return;
+  }
+  if (type === 'duel-spectate-score') {
+    duelPlayer1Wins = Number(msg.player1Wins) || 0;
+    duelPlayer2Wins = Number(msg.player2Wins) || 0;
+    renderDuelMeta();
+    return;
+  }
+
   if (type === 'spectate-not-found') {
     status = 'not-found';
-    renderMeta();
+    if (isDuel) renderDuelMeta(); else renderMeta();
     return;
   }
   if (type === 'spectate-full') {
     status = 'full';
-    renderMeta();
+    if (isDuel) renderDuelMeta(); else renderMeta();
     return;
   }
   if (type === 'spectate-snapshot') {
-    resetGameState(msg);
-    renderAll();
+    if (isDuel) { resetDuelGameState(msg); renderDuelAll(); }
+    else { resetGameState(msg); renderAll(); }
     return;
   }
   if (type === 'spectate-reset') {
-    resetGameState({ ...msg, moveLog: [] });
-    renderAll();
+    if (isDuel) { resetDuelGameState({ ...msg, duelRoundInfo: null, duelBoards: { 1: null, 2: null } }); renderDuelAll(); }
+    else { resetGameState({ ...msg, moveLog: [] }); renderAll(); }
     return;
   }
   if (type === 'spectate-move') {
@@ -428,16 +567,18 @@ function handleSpectateMessage(msg) {
   }
   if (type === 'spectate-ended') {
     status = 'ended';
-    renderMeta();
-    renderScore(); // flips the label from "Projected" to "Final"
+    if (isDuel) { renderDuelMeta(); } else { renderMeta(); renderScore(); } // renderScore() flips the label from "Projected" to "Final"
     return;
   }
 }
 
 async function connectSpectator() {
   const params = new URLSearchParams(location.search);
-  const matchId = params.get('match') || params.get('ffa');
+  const matchId = params.get('match') || params.get('ffa') || params.get('duel');
   isFfa = !params.get('match') && !!params.get('ffa');
+  isDuel = !params.get('match') && !params.get('ffa') && !!params.get('duel');
+  document.getElementById('regularSpectateView').style.display = isDuel ? 'none' : '';
+  document.getElementById('duelSpectateView').style.display = isDuel ? '' : 'none';
   const metaEl = document.getElementById('spectateMeta');
 
   if (!matchId) {

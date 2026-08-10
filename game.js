@@ -3710,6 +3710,15 @@ function handleNetDataInner(msg, fromSeat) {
     state.roomSettings = msg.settings;
     state.roomHandCounts = msg.handCounts;
     render();
+  } else if (msg.type === 'start-private-duel') {
+    // The host picked "Minigame Duel" and clicked Start - see
+    // startPrivateGameBtn's own click handler. msg.room is a FRESH room
+    // code for a second, independent private connection (duel.js's own
+    // Net3, inside its iframe) - this room/connection (Net, the standard
+    // territory-game one) has nothing further to do with the match from
+    // here, it only ever existed to get the two friends paired up and
+    // agree on what to play.
+    beginPrivateDuel(msg.room);
   } else if (msg.type === 'move') {
     if (!isExpectedNextAction(msg.seq)) { requestResync(); return; }
     commitPlacement(msg.shapeName, msg.orientationIndex, msg.r0, msg.c0, true, msg.t, !!msg.autoTimeout, msg.durationMs);
@@ -3947,7 +3956,7 @@ function isGameSetupController() {
 
 function beginGameSetup() {
   state.awaitingRoomStart = true;
-  state.roomSettings = { handMode: 'random', timerSeconds: null, boardShape: 'square' };
+  state.roomSettings = { handMode: 'random', timerSeconds: null, boardShape: 'square', gameType: 'territory' };
   state.roomHandCounts = {};
   render();
   broadcastRoomSettings(); // harmless no-op offline - Net.send() is a no-op with no data channel
@@ -4041,6 +4050,48 @@ function renderRoomSettingsPanel() {
 
   const isHost = isGameSetupController();
   const settings = state.roomSettings;
+
+  // Online private rooms only - hotseat/vsBot share this same overlay but
+  // have no concept of a real second signed-in account to duel, same
+  // reasoning as the Timer/Board rows below.
+  const gameTypeRow = document.getElementById('gameTypeSettingRow');
+  gameTypeRow.style.display = state.online ? '' : 'none';
+  const gameType = state.online ? (settings.gameType || 'territory') : 'territory';
+  if (state.online) {
+    const territoryBtn = document.getElementById('gameTypeTerritoryBtn');
+    const duelBtn = document.getElementById('gameTypeDuelBtn');
+    territoryBtn.classList.toggle('active', gameType !== 'duel');
+    duelBtn.classList.toggle('active', gameType === 'duel');
+    territoryBtn.disabled = !isHost;
+    // A duel needs a real signed-in account on THIS side too (duel.js's
+    // own startDuelPrivate() already refuses without one) - disabled here
+    // rather than merely left clickable and failing later, so the reason
+    // is visible right where the choice is made.
+    duelBtn.disabled = !isHost || !Auth.getUser();
+  }
+
+  // Every other row on this panel only means something for the Territory
+  // game - a duel has no hand/timer/board-shape to configure here (its own
+  // best-of-3 minigame selection is fully automatic, same as the ranked
+  // queue path).
+  const territorySettingsVisible = gameType !== 'duel';
+  for (const id of ['handSettingRow', 'timerSettingRow', 'boardShapeSettingRow']) {
+    const row = document.getElementById(id);
+    if (row) row.style.display = territorySettingsVisible ? '' : 'none';
+  }
+  if (!territorySettingsVisible) document.getElementById('handPickerPanel').style.display = 'none';
+
+  if (gameType === 'duel') {
+    const startBtn = document.getElementById('startPrivateGameBtn');
+    const statusEl = document.getElementById('roomSettingsStatus');
+    startBtn.style.display = isHost ? '' : 'none';
+    startBtn.disabled = isHost && !Auth.getUser();
+    statusEl.textContent = isHost
+      ? (Auth.getUser() ? '' : 'Sign in (top right) to duel a friend.')
+      : 'Waiting for the host to start the duel…';
+    return;
+  }
+
   const randomBtn = document.getElementById('handModeRandomBtn');
   const selectBtn = document.getElementById('handModeSelectBtn');
   randomBtn.classList.toggle('active', settings.handMode !== 'select');
@@ -4107,6 +4158,17 @@ function renderRoomSettingsPanel() {
   }
 }
 
+function setRoomGameType(gameType) {
+  if (!isGameSetupController()) return;
+  if (gameType === 'duel' && !Auth.getUser()) return;
+  state.roomSettings.gameType = gameType;
+  broadcastRoomSettings();
+  render();
+}
+
+document.getElementById('gameTypeTerritoryBtn').addEventListener('click', () => setRoomGameType('territory'));
+document.getElementById('gameTypeDuelBtn').addEventListener('click', () => setRoomGameType('duel'));
+
 document.getElementById('handModeRandomBtn').addEventListener('click', () => {
   if (!isGameSetupController()) return;
   state.roomSettings.handMode = 'random';
@@ -4147,6 +4209,13 @@ document.getElementById('boardShapeHeartBtn').addEventListener('click', () => se
 
 document.getElementById('startPrivateGameBtn').addEventListener('click', () => {
   if (!isGameSetupController()) return;
+  if (state.online && state.roomSettings.gameType === 'duel') {
+    if (!Auth.getUser()) return;
+    const duelRoom = generatePrivateRoomCode();
+    Net.send({ type: 'start-private-duel', room: duelRoom });
+    beginPrivateDuel(duelRoom);
+    return;
+  }
   if (state.roomSettings.handMode === 'select' && !isHandSelectionValid()) return;
   const handOverride = state.roomSettings.handMode === 'select' ? buildHandFromCounts(state.roomHandCounts) : undefined;
   // Only ever a real choice for an online private room - hotseat/vsBot never
@@ -4157,6 +4226,31 @@ document.getElementById('startPrivateGameBtn').addEventListener('click', () => {
   state.boardShape = state.roomSettings.boardShape || 'square';
   newGame(undefined, undefined, undefined, handOverride);
 });
+
+// Launches a friend-vs-friend minigame duel from inside a private room's
+// settings step, once both sides have agreed on a room code for it (the
+// host generates one and relays it over the private room's own connection -
+// see startPrivateGameBtn's click handler and the 'start-private-duel' case
+// in handleNetDataInner()). Reuses the exact same duel iframe/queue-status
+// UI startDuelQueue() already drives (duelQueueBtn/duelQueueStatus/
+// duelFrameHost all live in #lobbyView, which is exactly what's left
+// showing the instant the room-settings overlay closes here, since
+// state.gameStarted is still false - see updateLobbyGameVisibility()) -
+// only the message posted into the iframe once it loads differs.
+function beginPrivateDuel(room) {
+  state.awaitingRoomStart = false;
+  render();
+  duelQueueActive = true;
+  document.getElementById('duelQueueBtn').textContent = 'Cancel';
+  setDuelQueueStatus('Connecting to your friend for the duel...');
+  const iframe = document.createElement('iframe');
+  iframe.id = 'duelFrame';
+  iframe.addEventListener('load', () => {
+    iframe.contentWindow.postMessage({ type: 'start-duel-private', room }, location.origin);
+  });
+  document.getElementById('duelFrameHost').appendChild(iframe);
+  iframe.src = 'duel.html';
+}
 
 // Swaps Net/Net2 so the well-known `Net` binding always refers to whichever
 // connection actually won a multi-queue race - see net.js's factory

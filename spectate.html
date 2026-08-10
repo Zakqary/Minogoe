@@ -37,29 +37,53 @@
 
   <div class="replay-page">
     <div id="spectateMeta" class="replay-meta">Connecting...</div>
-    <div class="replay-board-row">
-      <canvas id="board"></canvas>
-    </div>
-    <div id="stepInfo" class="step-info">Move 0</div>
-    <div id="spectateScore" class="projected"></div>
 
-    <div class="hands">
-      <div class="hand p1 inactive">
-        <h3 id="handLabel1">Player 1 hand</h3>
-        <div id="hand1" class="hand-list"></div>
+    <!-- Regular 2-player/FFA spectating - a move-log replay, see
+         applyAllMoves(). Hidden entirely for a duel match (see
+         connectSpectator()'s own isDuel branch), which has no move log at
+         all - a duel is spectated as a live board SNAPSHOT feed instead
+         (#duelSpectateView below). -->
+    <div id="regularSpectateView">
+      <div class="replay-board-row">
+        <canvas id="board"></canvas>
       </div>
-      <div class="hand p2 inactive">
-        <h3 id="handLabel2">Player 2 hand</h3>
-        <div id="hand2" class="hand-list"></div>
+      <div id="stepInfo" class="step-info">Move 0</div>
+      <div id="spectateScore" class="projected"></div>
+
+      <div class="hands">
+        <div class="hand p1 inactive">
+          <h3 id="handLabel1">Player 1 hand</h3>
+          <div id="hand1" class="hand-list"></div>
+        </div>
+        <div class="hand p2 inactive">
+          <h3 id="handLabel2">Player 2 hand</h3>
+          <div id="hand2" class="hand-list"></div>
+        </div>
+        <div class="hand p3 inactive ffa-only" id="handBlock3">
+          <h3 id="handLabel3">Player 3 hand</h3>
+          <div id="hand3" class="hand-list"></div>
+        </div>
+        <div class="hand p4 inactive ffa-only" id="handBlock4">
+          <h3 id="handLabel4">Player 4 hand</h3>
+          <div id="hand4" class="hand-list"></div>
+        </div>
       </div>
-      <div class="hand p3 inactive ffa-only" id="handBlock3">
-        <h3 id="handLabel3">Player 3 hand</h3>
-        <div id="hand3" class="hand-list"></div>
+    </div>
+
+    <!-- Minigame duel spectating - see duelSpectateBoards state in
+         spectate.js. Only one side's board is shown at a time (a toggle,
+         not side-by-side) to reuse the same board canvas sizing/layout the
+         regular view already has. -->
+    <div id="duelSpectateView" style="display:none;">
+      <div id="duelSpectateRoundInfo" class="replay-meta"></div>
+      <div class="duel-spectate-watch-toggle">
+        <button type="button" id="duelWatchP1Btn" class="mode-btn active">Player 1</button>
+        <button type="button" id="duelWatchP2Btn" class="mode-btn">Player 2</button>
       </div>
-      <div class="hand p4 inactive ffa-only" id="handBlock4">
-        <h3 id="handLabel4">Player 4 hand</h3>
-        <div id="hand4" class="hand-list"></div>
+      <div class="replay-board-row">
+        <canvas id="duelSpectateBoard"></canvas>
       </div>
+      <div id="duelSpectateBoardScore" class="projected"></div>
     </div>
   </div>
 

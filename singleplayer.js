@@ -2566,6 +2566,15 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'q' || e.key === 'Q') rotateSelected(true); // counter-clockwise/"left"
   else if (e.key === 'e' || e.key === 'E') rotateSelected(); // clockwise/"right"
   else if (e.key === 'f' || e.key === 'F') flipSelected();
+  // Puzzle-only - same deselect (put the piece back down with no
+  // placement) selectPuzzleHandPiece() already does when you click the
+  // already-selected hand piece a second time, just bound to a key too so
+  // it doesn't require re-locating the exact same hand tile.
+  else if (e.key === 'Escape' && state.mode === 'puzzle' && state.selected) {
+    state.selected = null;
+    state.hover = null;
+    render();
+  }
 });
 
 document.getElementById('mobileRotateBtn').addEventListener('click', () => rotateSelected());

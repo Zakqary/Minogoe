@@ -8,6 +8,35 @@ function showGardenError(message) {
   if (el) el.textContent = message;
 }
 
+// ---------- Combine mode (20 Minos -> 1 sealed seed pack) ----------
+// Module-level rather than threaded through render()'s call chain - only
+// ever meaningfully read/written from garden.js's own top-level handlers
+// (toggle/select/confirm/cancel), all of which just call renderGardenPage()
+// again afterward, same pattern gardenSortMode below uses.
+let combineMode = false;
+let combineSelection = new Set();
+let gardenSortMode = 'default'; // 'default' (plant order) | 'coinRate' (highest coin_drop_rate first)
+
+// Shared by potSlotHtml()/seedCardHtml() while combine mode is active - a
+// stripped-down, non-interactive card (no rename/plant/dig-up/companion
+// buttons, which would otherwise be ambiguous with "click to select" here)
+// with just enough info to tell Minos apart while picking, plus a
+// select/selected indicator. cardClass lets this render inside either a
+// planted pot slot or a seed inventory card without needing its own new
+// CSS shape.
+function minoCombineCardHtml(mino, cardClass) {
+  const selected = combineSelection.has(mino.id);
+  return `
+    <div class="${cardClass} combine-selectable${selected ? ' combine-selected' : ''}" data-combine-id="${escapeHtml(mino.id)}" style="border-top: 3px solid ${minoRarityColor(mino.rarity)};">
+      ${minoVisualHtml(mino, cardClass === 'garden-pot' ? 56 : 40)}
+      <div class="garden-mino-name" style="color:${minoRarityColor(mino.rarity)}">${mino.name ? escapeHtml(mino.name) : 'Unnamed Mino'}</div>
+      <div class="garden-mino-sub">${escapeHtml(minoLabel(mino))}</div>
+      <div class="garden-mino-coin-rate">&#129689; ${mino.coin_drop_rate}%/game</div>
+      <div class="garden-combine-check">${selected ? '&#10003; Selected' : 'Select'}</div>
+    </div>
+  `;
+}
+
 function potSlotHtml(mino, companionId) {
   if (!mino) {
     return `
@@ -17,6 +46,7 @@ function potSlotHtml(mino, companionId) {
       </div>
     `;
   }
+  if (combineMode) return minoCombineCardHtml(mino, 'garden-pot');
   const progressText = mino.stage === 'adult' ? 'Fully grown' : `${mino.growth_progress}/10 games to grow`;
   const isCompanion = mino.id === companionId;
   // The companion picker only makes sense once a Mino is fully grown - a
@@ -44,9 +74,13 @@ function potSlotHtml(mino, companionId) {
 }
 
 function seedCardHtml(seed, canPlant) {
+  if (combineMode) return minoCombineCardHtml(seed, 'garden-seed-card');
   return `
     <div class="garden-seed-card" style="border-top: 3px solid ${minoRarityColor(seed.rarity)};">
       ${minoVisualHtml(seed, 40)}
+      <div class="garden-mino-name" style="color:${minoRarityColor(seed.rarity)}" data-id="${escapeHtml(seed.id)}" data-current="${escapeHtml(seed.name || '')}" title="Click to rename">
+        ${seed.name ? escapeHtml(seed.name) : 'Unnamed Mino'} &#9998;
+      </div>
       <div class="garden-seed-label" style="color:${minoRarityColor(seed.rarity)}">${escapeHtml(minoLabel(seed))}</div>
       <div class="garden-mino-coin-rate" title="Chance this Mino drops coins after a casual/ranked game, once it's fully grown">&#129689; ${seed.coin_drop_rate}%/game</div>
       <button class="garden-plant-btn" data-id="${escapeHtml(seed.id)}" ${canPlant ? '' : 'disabled'}>Plant</button>
@@ -64,7 +98,7 @@ function seedPackCardHtml() {
   `;
 }
 
-function gardenStatsHtml(plantedCount, potCount, waitingSeedCount, companionMino) {
+function gardenStatsHtml(plantedCount, potCount, waitingSeedCount, companionMino, lifetimeMinoCoins) {
   return `
     <div class="garden-stats">
       <div class="garden-stat-box stat-pots">
@@ -74,6 +108,10 @@ function gardenStatsHtml(plantedCount, potCount, waitingSeedCount, companionMino
       <div class="garden-stat-box stat-seeds">
         <div class="stat-value">${waitingSeedCount}</div>
         <div class="stat-label">Seeds Waiting</div>
+      </div>
+      <div class="garden-stat-box stat-mino-coins">
+        <div class="stat-value">${coinIconHtml(16)} ${lifetimeMinoCoins}</div>
+        <div class="stat-label">Lifetime Coins from Minos</div>
       </div>
       <div class="garden-stat-box stat-companion">
         ${companionMino ? minoVisualHtml(companionMino, 32) : '<div class="stat-value">-</div>'}
@@ -112,6 +150,64 @@ function lifeCycleSidebarHtml() {
   `;
 }
 
+// Top 10 players by total coin_drop_rate summed across only their planted
+// Minos (get_garden_coin_leaderboard() itself already excludes unplanted
+// ones, life stage doesn't matter) - same small "at a glance" panel shape
+// as ranked-period.js's own 48h leaderboard, reusing .games-table for the
+// row styling.
+function gardenLeaderboardHtml(rows) {
+  const body = (rows || []).map((r, i) => `
+    <tr>
+      <td>${i + 1}</td>
+      <td class="leaderboard-player-cell">${avatarHtml(r.avatar_id, 18)} <a href="profile.html?user=${encodeURIComponent(r.user_id)}">${escapeHtml(r.username)}</a> ${titleBadgeHtml(r.title_id)}</td>
+      <td>${Number(r.total_coin_chance).toFixed(1)}%</td>
+    </tr>
+  `).join('');
+  return `
+    <div class="garden-lifecycle garden-coin-leaderboard">
+      <h3>Top Coin Gardens</h3>
+      ${rows && rows.length > 0
+        ? `<table class="games-table"><thead><tr><th>#</th><th>Player</th><th>Total %</th></tr></thead><tbody>${body}</tbody></table>`
+        : '<p class="ranked-period-empty">No one has any planted Minos yet.</p>'}
+    </div>
+  `;
+}
+
+// Purely a display reorder of the PLANTED array before it's sliced into
+// fixed pot slots - plant_seed()/dig_up_mino() never target a specific pot
+// INDEX (a pot slot's position is cosmetic, not a stored identity), so
+// changing which planted Mino lands in which slot has no effect beyond
+// what's rendered.
+function sortToggleHtml() {
+  return `
+    <div class="garden-sort-toggle">
+      <span class="room-setting-name">Sort</span>
+      <div class="mode-buttons room-setting-toggle">
+        <button type="button" class="mode-btn${gardenSortMode === 'default' ? ' active' : ''}" id="gardenSortDefaultBtn">Plant Order</button>
+        <button type="button" class="mode-btn${gardenSortMode === 'coinRate' ? ' active' : ''}" id="gardenSortCoinBtn">Highest Coin %</button>
+      </div>
+    </div>
+  `;
+}
+
+// Toggles between the normal action buttons (rename/plant/dig-up/companion)
+// and the click-to-select combine flow (see minoCombineCardHtml()) - shown
+// once above BOTH the pots and seed inventory sections, since either
+// planted or unplanted Minos can be picked for a combine.
+function combineBarHtml() {
+  if (!combineMode) {
+    return `<button type="button" class="garden-combine-toggle-btn" id="combineModeBtn">Combine 20 Minos &rarr; 1 Seed Pack</button>`;
+  }
+  const count = combineSelection.size;
+  return `
+    <div class="garden-combine-bar">
+      <span>${count}/20 Minos selected</span>
+      <button type="button" class="garden-combine-confirm-btn" id="combineConfirmBtn" ${count === 20 ? '' : 'disabled'}>Combine</button>
+      <button type="button" class="garden-combine-cancel-btn" id="combineCancelBtn">Cancel</button>
+    </div>
+  `;
+}
+
 async function renderGardenPage() {
   const container = document.getElementById('gardenContent');
   // Auth resolves asynchronously - without this check, the very first
@@ -135,11 +231,15 @@ async function renderGardenPage() {
     return;
   }
 
-  const { data: minos, error } = await supabaseClient
-    .from('minos')
-    .select('*')
-    .eq('user_id', user.id)
-    .order('created_at', { ascending: true });
+  const [{ data: minos, error }, { data: lifetimeMinoCoins }, { data: leaderboardRows }] = await Promise.all([
+    supabaseClient
+      .from('minos')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: true }),
+    supabaseClient.rpc('get_my_mino_coin_total'),
+    supabaseClient.rpc('get_garden_coin_leaderboard'),
+  ]);
 
   if (error) {
     container.innerHTML = `<p>Could not load your garden: ${escapeHtml(error.message)}</p>`;
@@ -147,13 +247,17 @@ async function renderGardenPage() {
   }
 
   const all = minos || [];
-  const planted = all.filter((m) => m.planted);
+  let planted = all.filter((m) => m.planted);
   const seeds = all.filter((m) => !m.planted);
   const potCount = profile.garden_pot_count;
   const canPlant = planted.length < potCount;
   const companionId = profile.companion_mino_id || null;
   const companionMino = companionId ? all.find((m) => m.id === companionId) || null : null;
   const packCount = profile.unopened_seed_packs || 0;
+
+  if (gardenSortMode === 'coinRate') {
+    planted = [...planted].sort((a, b) => b.coin_drop_rate - a.coin_drop_rate);
+  }
 
   const pots = [];
   for (let i = 0; i < potCount; i++) pots.push(potSlotHtml(planted[i] || null, companionId));
@@ -170,9 +274,14 @@ async function renderGardenPage() {
         <div class="shop-balance">${coinIconHtml(18)} You have <strong>${profile.coins}</strong> coin${profile.coins === 1 ? '' : 's'}. Visit the <a href="shop.html">shop</a> for extra pots and seed packs.</div>
         <div id="gardenError" class="shop-error"></div>
 
-        ${gardenStatsHtml(planted.length, potCount, seeds.length + packCount, companionMino)}
+        ${gardenStatsHtml(planted.length, potCount, seeds.length + packCount, companionMino, lifetimeMinoCoins || 0)}
 
-        <h3>Your Garden</h3>
+        ${combineBarHtml()}
+
+        <div class="garden-section-header">
+          <h3>Your Garden</h3>
+          ${sortToggleHtml()}
+        </div>
         <div class="garden-pots">${pots.join('')}</div>
 
         <h3>Seed Inventory</h3>
@@ -180,6 +289,7 @@ async function renderGardenPage() {
       </div>
       <div class="garden-sidebar">
         ${lifeCycleSidebarHtml()}
+        ${gardenLeaderboardHtml(leaderboardRows)}
       </div>
     </div>
   `;
@@ -282,6 +392,67 @@ function wireGardenButtons() {
       openPackWithAnimation(btn.closest('.seed-pack-card'));
     });
   }
+
+  document.getElementById('gardenSortDefaultBtn')?.addEventListener('click', () => {
+    gardenSortMode = 'default';
+    renderGardenPage();
+  });
+  document.getElementById('gardenSortCoinBtn')?.addEventListener('click', () => {
+    gardenSortMode = 'coinRate';
+    renderGardenPage();
+  });
+
+  document.getElementById('combineModeBtn')?.addEventListener('click', () => {
+    combineMode = true;
+    combineSelection = new Set();
+    showGardenError('');
+    renderGardenPage();
+  });
+
+  document.getElementById('combineCancelBtn')?.addEventListener('click', () => {
+    combineMode = false;
+    combineSelection = new Set();
+    showGardenError('');
+    renderGardenPage();
+  });
+
+  for (const card of document.querySelectorAll('.combine-selectable')) {
+    card.addEventListener('click', () => {
+      const id = card.dataset.combineId;
+      if (combineSelection.has(id)) {
+        combineSelection.delete(id);
+      } else {
+        if (combineSelection.size >= 20) {
+          showGardenError('You can only select 20 Minos to combine.');
+          return;
+        }
+        combineSelection.add(id);
+      }
+      showGardenError('');
+      renderGardenPage();
+    });
+  }
+
+  document.getElementById('combineConfirmBtn')?.addEventListener('click', async (e) => {
+    if (combineSelection.size !== 20) return;
+    const ids = [...combineSelection];
+    const companionId = Auth.getProfile()?.companion_mino_id || null;
+    const includesCompanion = companionId && combineSelection.has(companionId);
+    const warning = includesCompanion ? 'This includes your current companion Mino, who will be lost. ' : '';
+    if (!window.confirm(`${warning}Combine these 20 Minos into 1 sealed seed pack? This cannot be undone.`)) return;
+    showGardenError('');
+    e.target.disabled = true;
+    const { error } = await supabaseClient.rpc('combine_minos', { p_mino_ids: ids });
+    if (error) {
+      showGardenError(error.message);
+      e.target.disabled = false;
+      return;
+    }
+    combineMode = false;
+    combineSelection = new Set();
+    await Auth.refreshProfile();
+    renderGardenPage();
+  });
 }
 
 Auth.onAuthChange(renderGardenPage);

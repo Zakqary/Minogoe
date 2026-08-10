@@ -3584,6 +3584,123 @@ body.in-duel .duel-frame-host {
   border-top-color: #ffd700;
 }
 
+.garden-stat-box.stat-mino-coins {
+  border-top-color: #f0d060;
+}
+
+.garden-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.garden-section-header h3 {
+  margin: 0;
+}
+
+.garden-sort-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.garden-combine-toggle-btn {
+  margin: 4px 0 16px;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  font-family: var(--font-body);
+}
+
+.garden-combine-toggle-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+
+.garden-combine-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 16px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.garden-combine-confirm-btn {
+  padding: 6px 14px;
+  border: 1px solid var(--success, #6fbf73);
+  border-radius: 6px;
+  background: rgba(111, 191, 115, 0.12);
+  color: var(--success, #6fbf73);
+  cursor: pointer;
+  font-size: 12px;
+  font-family: var(--font-body);
+  font-weight: 600;
+}
+
+.garden-combine-confirm-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.garden-combine-cancel-btn {
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+  font-family: var(--font-body);
+}
+
+.garden-combine-cancel-btn:hover {
+  border-color: var(--danger);
+  color: var(--danger-hover);
+}
+
+.combine-selectable {
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.combine-selectable:hover {
+  box-shadow: 0 0 0 2px var(--border);
+}
+
+.combine-selectable.combine-selected {
+  box-shadow: 0 0 0 2px var(--accent);
+  background: rgba(140, 130, 255, 0.08);
+}
+
+.garden-combine-check {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+.combine-selected .garden-combine-check {
+  color: var(--accent-hover);
+}
+
+.garden-coin-leaderboard {
+  margin-top: 16px;
+}
+
+.garden-coin-leaderboard .games-table {
+  font-size: 12px;
+}
+
 .garden-lifecycle {
   background: var(--surface);
   border: 1px solid var(--border-soft);

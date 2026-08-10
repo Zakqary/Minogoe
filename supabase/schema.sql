@@ -5826,3 +5826,85 @@ begin
   return v_match_id;
 end;
 $$;
+
+-- ---------- Phase 65: Mino combining, lifetime Mino-coin stat, garden coin leaderboard ----------
+
+-- Sacrifices exactly 20 of the caller's own Minos (any stage, planted or
+-- not - the picker is the player's choice, not restricted to seeds only)
+-- for one sealed seed pack. A straight delete, not a dig-up/reset - these
+-- Minos are gone for good. profiles.companion_mino_id has an existing
+-- ON DELETE SET NULL foreign key back to minos(id) (Phase 13), so
+-- combining away a player's current companion just quietly clears it
+-- rather than failing - garden.js warns about this client-side before
+-- ever calling this RPC, since there's no undo once it runs.
+create or replace function public.combine_minos(p_mino_ids uuid[])
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  owned_count integer;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_mino_ids is null or array_length(p_mino_ids, 1) <> 20 then
+    raise exception 'Combining requires exactly 20 Minos';
+  end if;
+  if (select count(distinct x) from unnest(p_mino_ids) x) <> 20 then
+    raise exception 'Duplicate Mino selected';
+  end if;
+
+  select count(*) into owned_count from public.minos where id = any(p_mino_ids) and user_id = uid;
+  if owned_count <> 20 then
+    raise exception 'One or more selected Minos are not yours';
+  end if;
+
+  delete from public.minos where id = any(p_mino_ids) and user_id = uid;
+  update public.profiles set unopened_seed_packs = unopened_seed_packs + 1 where id = uid;
+end;
+$$;
+
+-- "Lifetime coins earned from Minos" (garden.js's own stat box) - every
+-- successful coin_drop_rate roll already logs a mino_gifts row with
+-- gift_type = 'coins' (see handle_human_game_played()) and that table is
+-- already select-able by its own owner (Phase 25's RLS policy), but
+-- PostgREST has no aggregate select, so a tiny RPC does the sum
+-- server-side rather than the client pulling every gift row down just to
+-- add them up itself.
+create or replace function public.get_my_mino_coin_total()
+returns bigint
+language sql
+security definer set search_path = public
+as $$
+  select coalesce(sum(coins_amount), 0)
+  from public.mino_gifts
+  where user_id = auth.uid() and gift_type = 'coins';
+$$;
+
+-- Top 10 players by total coin_drop_rate summed across only their
+-- currently PLANTED Minos (life stage doesn't matter - an unplanted seed
+-- never actually rolls for a coin drop at all, see
+-- handle_human_game_played()'s own loop, which only ever iterates planted
+-- Minos, so an unplanted one contributes nothing real to this number
+-- either way).
+create or replace function public.get_garden_coin_leaderboard()
+returns table (
+  user_id uuid,
+  username text,
+  avatar_id text,
+  title_id text,
+  total_coin_chance numeric
+)
+language sql
+security definer set search_path = public
+as $$
+  select p.id, p.username, p.avatar_id, p.title_id, sum(m.coin_drop_rate) as total_coin_chance
+  from public.minos m
+  join public.profiles p on p.id = m.user_id
+  where m.planted
+  group by p.id, p.username, p.avatar_id, p.title_id
+  order by total_coin_chance desc
+  limit 10;
+$$;

@@ -5253,7 +5253,7 @@ create policy "Duel matches are publicly readable"
 -- there's nothing to neutralize yet. (Phase 69 widens it. This inline check
 -- only applies when the table is first created - "create table if not
 -- exists" is a no-op on a re-run - so it never re-narrows anything; Phase
--- 69 owns the constraint now.)
+-- 71 owns the constraint now.)
 create table if not exists public.duel_mode_stats (
   user_id uuid not null references public.profiles(id) on delete cascade,
   mode text not null check (mode in ('speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle')),
@@ -6211,9 +6211,10 @@ $$;
 -- without this, submit_duel_result() would fail outright for any match that
 -- played one of them. All four are lower-is-better numeric scores, which
 -- the existing score_sum/scored_rounds columns (Phase 63) already handle.
-alter table public.duel_mode_stats drop constraint if exists duel_mode_stats_mode_check;
-alter table public.duel_mode_stats add constraint duel_mode_stats_mode_check
-  check (mode in ('speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gravity', 'chain', 'doublevision', 'blitz'));
+--
+-- Phase 71 below widens this same constraint again (tricolor) and owns it
+-- now - this phase's own narrower add-constraint statement was removed so a
+-- full re-run never re-narrows it over real 'tricolor' rows.
 
 -- ---------- Phase 70: singleplayer "3-Color" mode ----------
 
@@ -6280,3 +6281,12 @@ begin
   end if;
 end;
 $$;
+
+-- ---------- Phase 71: 3-Color joins minigame duels ----------
+
+-- Owns duel_mode_stats_mode_check now (see Phase 69's note) - do not add a
+-- narrower version of it in any earlier phase. 3-Color is a lower-is-better
+-- numeric score, which score_sum/scored_rounds (Phase 63) already handle.
+alter table public.duel_mode_stats drop constraint if exists duel_mode_stats_mode_check;
+alter table public.duel_mode_stats add constraint duel_mode_stats_mode_check
+  check (mode in ('speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gravity', 'chain', 'doublevision', 'blitz', 'tricolor'));

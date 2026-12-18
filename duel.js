@@ -12,12 +12,12 @@
 // user's own spec (open-ended round length / no natural "who's ahead"
 // comparison that fits a duel format).
 const DUEL_SIGNALING_SERVER_URL = 'wss://minogoe.onrender.com';
-const DUEL_MODES = ['speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gravity', 'chain', 'doublevision', 'blitz'];
+const DUEL_MODES = ['speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gravity', 'chain', 'doublevision', 'blitz', 'tricolor'];
 const COUNTDOWN_MODES = new Set(['speedrun', 'puzzle']); // these get the 5s synced countdown
 const PRE_ROUND_ANNOUNCEMENT_MS = 3000; // every other mode's pre-round buffer - long enough to actually read showRoundAnnouncement()
 // Modes with a 90s cap. Blitz needs none - its own 3s-per-piece clock
 // already bounds the round.
-const TIME_LIMITED_MODES = new Set(['eogonim', 'blight', 'gravity', 'chain', 'doublevision']);
+const TIME_LIMITED_MODES = new Set(['eogonim', 'blight', 'gravity', 'chain', 'doublevision', 'tricolor']);
 const ROUND_TIME_LIMIT_MS = 90000;
 const RACE_MODES = new Set(['speedrun', 'puzzle']); // resolve the INSTANT either side completes - see tryResolveRound()
 const OPPONENT_FINISH_GRACE_MS = 60000; // non-race modes only: how long the still-playing side gets once the other finishes, before auto-forfeiting
@@ -25,6 +25,7 @@ const MODE_LABEL = {
   speedrun: 'Speedrun', eogonim: 'Eogonim', blight: 'Blight', godbot: 'GodBot',
   curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle',
   gravity: 'Gravity', chain: 'Chain', doublevision: 'Double Vision', blitz: 'Blitz',
+  tricolor: '3-Color',
 };
 
 const Net3 = createNet('duel');
@@ -370,6 +371,7 @@ function beginRound(info) {
             gravity: Engine.finishGravityRun,
             chain: Engine.finishChainRun,
             doublevision: Engine.finishDoubleVisionRun,
+            tricolor: Engine.finishTricolorRun,
           };
           finishers[info.mode]();
         }
@@ -472,6 +474,7 @@ function computeLiveScoreText(mode, state) {
   if (mode === 'blight') return `Their captured: ${computeBlightRegions(board).score}`;
   if (mode === 'eogonim' || mode === 'gravity' || mode === 'chain' || mode === 'blitz') return `Their captured: ${computeCapturedCount(board)}`;
   if (mode === 'doublevision') return `Their open squares: ${countDoubleVisionOpen()}`;
+  if (mode === 'tricolor') return `Their open squares: ${countTricolorOpen(board)}`;
   // Puzzle's mid-game "score" is which of the 3 boards they're on - far
   // more informative than a raw fill count, which says nothing about
   // overall progress toward the actual win condition (finishing all 3).
@@ -492,7 +495,10 @@ function broadcastBoardSnapshot() {
   // Double Vision's second board only goes to the opponent - the signaling
   // server's spectator relay below only forwards a single board.
   const board2 = s.mode === 'doublevision' ? Array.from(s.board2) : null;
-  Net3.send({ type: 'duel-opponent-board', board, board2, voidMask, boardSize: BOARD_SIZE, scoreText });
+  // 3-Color: each placed square's color (0 = none, 1-3), so the opponent
+  // sees the real colors instead of plain filled squares.
+  const cellColors = s.mode === 'tricolor' ? Array.from(s.tcCellColor) : null;
+  Net3.send({ type: 'duel-opponent-board', board, board2, cellColors, voidMask, boardSize: BOARD_SIZE, scoreText });
   // Same snapshot, also relayed to the signaling server (not the P2P data
   // channel a real opponent reads) for third-party spectators - see
   // server.js's duel-live-board handler. A spectator watches BOTH boards
@@ -526,7 +532,8 @@ function renderSpectateSnapshot(snap) {
       const r = Math.floor(i / size), c = i % size;
       const voided = snap.voidMask && snap.voidMask[i];
       const val = b[i];
-      ctx.fillStyle = voided ? '#0b0a0e' : val === 0 ? '#1e1b24' : val === 1 ? '#5b7fd9' : val === 3 ? '#8a4a52' : '#74ae82';
+      const tc = snap.cellColors && snap.cellColors[i];
+      ctx.fillStyle = voided ? '#0b0a0e' : val === 0 ? '#1e1b24' : val === 1 ? (tc ? TRICOLOR_COLORS[tc - 1] : '#5b7fd9') : val === 3 ? '#8a4a52' : '#74ae82';
       ctx.fillRect(xOff + c * px, yOff + r * px, px - 1, px - 1);
     }
   });
@@ -553,7 +560,7 @@ function normalizeResult(mode) {
   if (mode === 'puzzle') return { completed: true, metric: null, timeMs: s.finalTimeMs };
   if (mode === 'godbot') return { completed: true, metric: s.godbotScore1 - s.godbotScore2, timeMs: null };
   if (mode === 'doublevision') return { completed: true, metric: countDoubleVisionOpen(), timeMs: null };
-  // eogonim, blight, curse, shrink, mutation, gravity, chain, blitz all use state.totalCaptured as
+  // eogonim, blight, curse, shrink, mutation, gravity, chain, blitz, tricolor all use state.totalCaptured as
   // their live/final tally - see each mode's own finish*Run().
   return { completed: true, metric: s.totalCaptured, timeMs: null };
 }
@@ -591,7 +598,7 @@ function compareDuelRound(mode, mine, theirs) {
     return mine.timeMs < theirs.timeMs ? 'me' : 'opp';
   }
   if (mine.metric === theirs.metric) return 'tie';
-  const lowerIsBetter = ['eogonim', 'curse', 'shrink', 'mutation', 'gravity', 'chain', 'doublevision', 'blitz'].includes(mode);
+  const lowerIsBetter = ['eogonim', 'curse', 'shrink', 'mutation', 'gravity', 'chain', 'doublevision', 'blitz', 'tricolor'].includes(mode);
   if (lowerIsBetter) return mine.metric < theirs.metric ? 'me' : 'opp';
   return mine.metric > theirs.metric ? 'me' : 'opp'; // blight, godbot
 }

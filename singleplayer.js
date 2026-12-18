@@ -3634,4 +3634,5 @@ window.SingleplayerEngine = {
   finishGravityRun,
   finishChainRun,
   finishDoubleVisionRun,
+  finishTricolorRun,
 };

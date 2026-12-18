@@ -51,10 +51,12 @@
 //     has to be legal on both. Score is squares left uncovered.
 //   - Blitz: Eogonim with a 3-second clock on every piece - run out of
 //     time and the piece drops into a random legal spot for you.
+//   - 3-Color: every piece comes in one of 3 colors, and two pieces of the
+//     same color can never share an edge. Score is squares left open.
 // Board size varies by mode (Speedrun: 9x9, everything else: 10x10) - see
 // BOARD_SIZES and setMode() below - so this is reassigned rather than a const.
 let BOARD_SIZE = 9;
-const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12, gauntlet: 10, gravity: 10, chain: 10, minefield: 10, doublevision: 8, blitz: 10 };
+const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12, gauntlet: 10, gravity: 10, chain: 10, minefield: 10, doublevision: 8, blitz: 10, tricolor: 10 };
 // Reassigned per mode by resizeCanvasForMode() - Double Vision draws two
 // boards side by side, so it uses smaller cells to fit the same 624px
 // board column every other mode does.
@@ -346,6 +348,11 @@ const state = {
   // Chain-only - cell indices of the most recently placed piece, which the
   // next placement has to touch. null before the first placement.
   chainLastCells: null,
+  // 3-Color-only - the current piece's color (0-2, an index into
+  // TRICOLOR_COLORS) and the color of every placed square (0 = none,
+  // otherwise color index + 1).
+  tcColor: 0,
+  tcCellColor: null,
   // Minefield-only - mineMask marks hidden mines (1 = mine), placed only
   // after the first piece lands so it's always safe. mfExploded is set when
   // a piece hits a mine, which ends the run.
@@ -410,6 +417,8 @@ function resetBoardState() {
   state.gauntletRound = 1;
   state.gauntletDeadline = null;
   state.chainLastCells = null;
+  state.tcColor = 0;
+  state.tcCellColor = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
   state.mineMask = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
   state.mfMinesPlaced = false;
   state.mfExploded = false;
@@ -459,6 +468,7 @@ function hasAnyLegalMove(shapeName, board) {
   if (state.mode === 'gravity') return gravityHasAnyLegalMove(shapeName, board);
   if (state.mode === 'chain') return chainHasAnyLegalMove(shapeName, board);
   if (state.mode === 'doublevision') return doubleVisionHasAnyLegalMove(shapeName, board);
+  if (state.mode === 'tricolor') return tricolorHasAnyLegalMove(shapeName, board);
   for (const orientation of ORIENTATIONS[shapeName]) {
     const maxDr = Math.max(...orientation.map((p) => p[0]));
     const maxDc = Math.max(...orientation.map((p) => p[1]));
@@ -1139,12 +1149,56 @@ function finishBlitzRun() {
   if (onRoundFinished) onRoundFinished();
 }
 
+// ---------- 3-Color mode ----------
+const TRICOLOR_COLORS = ['#d95b5b', '#e8c14a', '#5b8fd9'];
+const TRICOLOR_NAMES = ['Red', 'Gold', 'Blue'];
+
+// True if no square of the placement shares an edge with an already-placed
+// square of the current piece's color. Corners touching is fine.
+function tricolorAllows(shapeName, orientationIndex, r0, c0) {
+  const own = state.tcColor + 1;
+  for (const [dr, dc] of ORIENTATIONS[shapeName][orientationIndex]) {
+    const r = r0 + dr, c = c0 + dc;
+    for (const [nr, nc] of [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]]) {
+      if (nr < 0 || nr >= BOARD_SIZE || nc < 0 || nc >= BOARD_SIZE) continue;
+      if (state.tcCellColor[idx(nr, nc)] === own) return false;
+    }
+  }
+  return true;
+}
+
+function tricolorHasAnyLegalMove(shapeName, board) {
+  for (let oi = 0; oi < ORIENTATIONS[shapeName].length; oi++) {
+    for (let r0 = 0; r0 < BOARD_SIZE; r0++) {
+      for (let c0 = 0; c0 < BOARD_SIZE; c0++) {
+        if (isValidPlacement(shapeName, oi, r0, c0, board) && tricolorAllows(shapeName, oi, r0, c0)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function countTricolorOpen(board) {
+  return board.reduce((n, v) => n + (v !== 1 ? 1 : 0), 0);
+}
+
+function finishTricolorRun() {
+  state.running = false;
+  state.finished = true;
+  state.failed = false;
+  state.hover = null; // see finishMinefieldRun()
+  render();
+  saveModeScoreIfBest('submit_tricolor_score', countTricolorOpen(state.board));
+  if (onRoundFinished) onRoundFinished();
+}
+
 // Every mode-specific rule layered on top of isValidPlacement()'s plain
 // "every square is empty and on the board" check.
 function placementRuleAllows(shapeName, orientationIndex, r0, c0) {
   if (state.mode === 'gravity') return r0 === gravityDropRow(shapeName, orientationIndex, c0, state.board);
   if (state.mode === 'doublevision') return isValidPlacement(shapeName, orientationIndex, r0, c0, state.board2);
   if (state.mode === 'chain') return chainTouchesLast(shapeName, orientationIndex, r0, c0);
+  if (state.mode === 'tricolor') return tricolorAllows(shapeName, orientationIndex, r0, c0);
   return curseAllowsPlacement(shapeName, orientationIndex, r0, c0);
 }
 
@@ -1361,6 +1415,10 @@ function spawnNextPiece() {
   if (state.mode === 'speedrun') state.pieceQueue.push(drawWeightedPiece());
   state.lastDrawnShape = shapeName;
   state.selected = { shapeName, orientationIndex: 0 };
+  // 3-Color: the piece's color is drawn right after the piece itself, from
+  // the same stream - one draw per piece, so the sequence never depends on
+  // the board.
+  if (state.mode === 'tricolor') state.tcColor = Math.floor(rng() * TRICOLOR_COLORS.length);
   // Double Vision: fresh blocked squares for every piece, rolled once the
   // piece is known so the layout can be one it actually fits.
   if (state.mode === 'doublevision') rollDoubleVisionBlockedFor(shapeName);
@@ -1377,6 +1435,7 @@ function spawnNextPiece() {
     else if (state.mode === 'minefield') finishMinefieldRun();
     else if (state.mode === 'doublevision') finishDoubleVisionRun();
     else if (state.mode === 'blitz') finishBlitzRun();
+    else if (state.mode === 'tricolor') finishTricolorRun();
     else finishEogonimRun();
     return;
   }
@@ -1435,6 +1494,7 @@ function commitPlacement(r0, c0) {
   }
   state.pieceCells.set(id, cells);
   if (state.mode === 'chain') state.chainLastCells = cells;
+  if (state.mode === 'tricolor') for (const cellIdx of cells) state.tcCellColor[cellIdx] = state.tcColor + 1;
   if (state.mode === 'minefield' && !state.mfMinesPlaced) placeMines(cells);
   if (state.mode === 'doublevision') for (const cellIdx of cells) state.board2[cellIdx] = 1;
 
@@ -1487,6 +1547,8 @@ function commitPlacement(r0, c0) {
     state.totalCaptured = countMinefieldCovered(state.board);
   } else if (state.mode === 'doublevision') {
     state.totalCaptured = countDoubleVisionOpen();
+  } else if (state.mode === 'tricolor') {
+    state.totalCaptured = countTricolorOpen(state.board);
   } else {
     state.totalCaptured = computeCapturedCount(state.board);
   }
@@ -1521,6 +1583,8 @@ function commitPlacement(r0, c0) {
       finishDoubleVisionRun();
     } else if (state.mode === 'blitz') {
       finishBlitzRun();
+    } else if (state.mode === 'tricolor') {
+      finishTricolorRun();
     } else {
       // A completely full board is just a special case of "nothing fits
       // anywhere" for ascension too - same round-end evaluation either way.
@@ -2501,7 +2565,7 @@ const MODE_TITLES = {
   speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim',
   ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink',
   mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain',
-  minefield: 'Minefield', doublevision: 'Double Vision', blitz: 'Blitz',
+  minefield: 'Minefield', doublevision: 'Double Vision', blitz: 'Blitz', tricolor: '3-Color',
 };
 const LEADERBOARD_TITLES = {
   speedrun: 'Top Times', eogonim: 'Lowest Scores', blindeogonim: 'Lowest Scores',
@@ -2509,6 +2573,7 @@ const LEADERBOARD_TITLES = {
   shrink: 'Lowest Losses', mutation: 'Fewest Open Squares', puzzle: 'Top Times',
   gauntlet: 'Most Rounds Survived', gravity: 'Lowest Scores', chain: 'Lowest Scores',
   minefield: 'Most Squares Covered', doublevision: 'Fewest Open Squares', blitz: 'Lowest Scores',
+  tricolor: 'Fewest Open Squares',
 };
 // Every mode's tab button and How-to-Play list, by element id. Tab ids are
 // looked up with ?. since duel.html only carries hidden copies of the
@@ -2519,6 +2584,7 @@ const MODE_TAB_IDS = {
   shrink: 'spTabShrink', mutation: 'spTabMutation', puzzle: 'spTabPuzzle',
   gauntlet: 'spTabGauntlet', gravity: 'spTabGravity', chain: 'spTabChain',
   minefield: 'spTabMinefield', doublevision: 'spTabDoubleVision', blitz: 'spTabBlitz',
+  tricolor: 'spTabTricolor',
 };
 const MODE_RULES_IDS = {
   speedrun: 'spRulesSpeedrun', eogonim: 'spRulesEogonim', blindeogonim: 'spRulesBlindEogonim',
@@ -2526,6 +2592,7 @@ const MODE_RULES_IDS = {
   shrink: 'spRulesShrink', mutation: 'spRulesMutation', puzzle: 'spRulesPuzzle',
   gauntlet: 'spRulesGauntlet', gravity: 'spRulesGravity', chain: 'spRulesChain',
   minefield: 'spRulesMinefield', doublevision: 'spRulesDoubleVision', blitz: 'spRulesBlitz',
+  tricolor: 'spRulesTricolor',
 };
 
 function updateModeUI() {
@@ -2536,7 +2603,7 @@ function updateModeUI() {
     if (el) el.style.display = mode === m ? '' : 'none';
   }
   document.getElementById('spModeTitle').textContent = MODE_TITLES[mode];
-  document.getElementById('spModeCredit').style.display = mode === 'eogonim' ? '' : 'none';
+  document.getElementById('spModeCredit').style.display = (mode === 'eogonim' || mode === 'tricolor') ? '' : 'none';
   document.getElementById('spUpcomingLabel').style.display = mode === 'speedrun' ? '' : 'none';
   document.getElementById('spUpcomingPieces').style.display = mode === 'speedrun' ? '' : 'none';
   document.getElementById('spLeaderboardTitle').textContent = LEADERBOARD_TITLES[mode];
@@ -2556,6 +2623,7 @@ function updateModeUI() {
     : mode === 'curse' ? 'Open squares: 0'
     : mode === 'shrink' ? 'Lost: 0'
     : mode === 'mutation' ? 'Open squares: 0'
+    : mode === 'tricolor' ? `Open squares: ${BOARD_SIZE * BOARD_SIZE}`
     : mode === 'puzzle' ? `Board 1/3 - ${formatTime(0)}`
     : formatTime(0);
 }
@@ -2566,13 +2634,13 @@ canvas.width = BOARD_SIZE * CELL_PX;
 canvas.height = BOARD_SIZE * CELL_PX;
 const ctx = canvas.getContext('2d');
 
-function drawShapeIcon(canvasEl, coords, px = 8) {
+function drawShapeIcon(canvasEl, coords, px = 8, color = '#ded6e3') {
   const maxR = Math.max(...coords.map((p) => p[0])) + 1;
   const maxC = Math.max(...coords.map((p) => p[1])) + 1;
   canvasEl.width = maxC * px;
   canvasEl.height = maxR * px;
   const cctx = canvasEl.getContext('2d');
-  cctx.fillStyle = '#ded6e3';
+  cctx.fillStyle = color;
   for (const [r, c] of coords) cctx.fillRect(c * px, r * px, px - 1, px - 1);
 }
 
@@ -2632,7 +2700,8 @@ function drawBoard() {
           continue;
         }
         const val = hidePieces ? 0 : board[cellIdx];
-        ctx.fillStyle = val === 1 ? myColor
+        ctx.fillStyle = val === 1 && state.mode === 'tricolor' ? TRICOLOR_COLORS[state.tcCellColor[cellIdx] - 1]
+          : val === 1 ? myColor
           : val === 2 ? (state.mode === 'godbot' ? '#d97a52'
             : state.mode === 'minefield' ? '#8a2b35'
             : (state.mode === 'blight' || state.mode === 'curse' || state.mode === 'doublevision') ? deadColor
@@ -2709,7 +2778,7 @@ function drawBoard() {
         : state.hover.valid;
       ctx.fillStyle = state.mode === 'blindeogonim'
         ? 'rgba(255,255,255,0.35)'
-        : valid ? hexToRgba(myColor, 0.55) : 'rgba(140,140,140,0.5)';
+        : valid ? hexToRgba(state.mode === 'tricolor' ? TRICOLOR_COLORS[state.tcColor] : myColor, 0.55) : 'rgba(140,140,140,0.5)';
       for (const [dr, dc] of orientation) {
         const r = state.hover.r0 + dr, c = state.hover.c0 + dc;
         if (r < 0 || r >= BOARD_SIZE || c < 0 || c >= BOARD_SIZE) continue;
@@ -2784,6 +2853,8 @@ function render() {
     document.getElementById('spTimer').textContent = `Covered: ${countMinefieldCovered(state.board)}`;
   } else if (state.mode === 'doublevision') {
     document.getElementById('spTimer').textContent = `Open squares: ${countDoubleVisionOpen()}`;
+  } else if (state.mode === 'tricolor') {
+    document.getElementById('spTimer').textContent = `Open squares: ${countTricolorOpen(state.board)}`;
   }
 
   if (!state.running && !state.finished) {
@@ -2818,7 +2889,9 @@ function render() {
                                 ? 'Two boards, with new blocked squares on each for every piece. Every piece goes in the same spot on both boards, so it has to fit on both. Leave as few open squares as you can.'
                                 : state.mode === 'blitz'
                                   ? `Eogonim on a clock: you get ${BLITZ_PIECE_MS / 1000} seconds per piece. Too slow and it drops into a random spot for you. Keep your captured territory as low as possible.`
-                                  : "You'll get one random piece at a time - place it anywhere it fits.";
+                                  : state.mode === 'tricolor'
+                                    ? 'Every piece comes in red, gold or blue, and two pieces of the same color can never share an edge. Fill as much of the board as you can.'
+                                    : "You'll get one random piece at a time - place it anywhere it fits.";
   } else if (state.mode === 'gauntlet' && state.finished) {
     const cleared = state.gauntletRound - 1;
     banner.textContent = `Time's up! Survived ${cleared} round${cleared === 1 ? '' : 's'}`;
@@ -2848,6 +2921,13 @@ function render() {
   } else if (state.mode === 'doublevision' && state.selected) {
     banner.textContent = 'Go!';
     pieceInfo.textContent = `Placing ${state.selected.shapeName} on both boards at once - point at either one. Press Q/E / scroll to rotate.`;
+  } else if (state.mode === 'tricolor' && state.finished) {
+    const open = countTricolorOpen(state.board);
+    banner.textContent = `Run over. ${open} open square${open === 1 ? '' : 's'} left`;
+    pieceInfo.textContent = 'Click Restart to try for fewer.';
+  } else if (state.mode === 'tricolor' && state.selected) {
+    banner.textContent = 'Go!';
+    pieceInfo.textContent = `Placing a ${TRICOLOR_NAMES[state.tcColor].toLowerCase()} ${state.selected.shapeName}. It can't share an edge with another ${TRICOLOR_NAMES[state.tcColor].toLowerCase()} piece. Press Q/E / scroll to rotate.`;
   } else if (state.mode === 'blitz' && state.finished) {
     banner.textContent = `Run over. Captured ${state.totalCaptured} square${state.totalCaptured === 1 ? '' : 's'}`;
     pieceInfo.textContent = state.blitzAutoPlaced > 0
@@ -2947,7 +3027,7 @@ function render() {
   const iconCanvas = document.getElementById('spCurrentPieceIcon');
   if (state.selected && !hideCurrentPiece) {
     iconCanvas.style.display = '';
-    drawShapeIcon(iconCanvas, BASE_SHAPES[state.selected.shapeName]);
+    drawShapeIcon(iconCanvas, BASE_SHAPES[state.selected.shapeName], 8, state.mode === 'tricolor' ? TRICOLOR_COLORS[state.tcColor] : undefined);
   } else {
     iconCanvas.style.display = 'none';
   }

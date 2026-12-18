@@ -74,6 +74,7 @@
           <button type="button" id="spTabMinefield" class="sp-mode-tab">Minefield</button>
           <button type="button" id="spTabDoubleVision" class="sp-mode-tab">Double Vision</button>
           <button type="button" id="spTabBlitz" class="sp-mode-tab">Blitz</button>
+          <button type="button" id="spTabTricolor" class="sp-mode-tab">3-Color</button>
         </div>
         <h3 id="spModeTitle">Speedrun</h3>
         <div class="sp-mode-credit" id="spModeCredit" style="display:none;">Idea by SgtBird08</div>
@@ -220,6 +221,12 @@
           <li>Every piece has a <em>3-second</em> clock, shown as the big countdown under the board.</li>
           <li>Run out of time and the piece drops into a random legal spot for you - wherever that happens to be.</li>
           <li>Run ends when your piece has no legal spot. Lowest captured wins.</li>
+        </ul>
+        <ul id="spRulesTricolor" style="display:none;">
+          <li><em>10&times;10</em> board, one random piece at a time, no preview.</li>
+          <li>Every piece comes in one of <em>3 colors</em> - red, gold or blue - picked at random.</li>
+          <li>Two pieces of the <em>same color</em> can never share an edge. Touching at a corner is fine.</li>
+          <li>Run ends when your piece has no legal spot. Fewest open squares wins.</li>
         </ul>
       </div>
 

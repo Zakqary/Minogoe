@@ -292,6 +292,13 @@ async function renderProfilePage() {
           .eq('mode', 'mutation')
           .lt('score', run.score);
         boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">Mutation &middot; ${run.score} open</div></div>`);
+      } else if (run.mode === 'tricolor') {
+        const { count } = await supabaseClient
+          .from('singleplayer_runs')
+          .select('id', { count: 'exact', head: true })
+          .eq('mode', 'tricolor')
+          .lt('score', run.score);
+        boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">3-Color &middot; ${run.score} open</div></div>`);
       } else if (run.mode === 'puzzle') {
         const { count } = await supabaseClient
           .from('singleplayer_runs')

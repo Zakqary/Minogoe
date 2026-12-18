@@ -353,6 +353,7 @@ const state = {
   // otherwise color index + 1).
   tcColor: 0,
   tcCellColor: null,
+  tcHistory: [],
   // Minefield-only - mineMask marks hidden mines (1 = mine), placed only
   // after the first piece lands so it's always safe. mfExploded is set when
   // a piece hits a mine, which ends the run.
@@ -419,6 +420,7 @@ function resetBoardState() {
   state.chainLastCells = null;
   state.tcColor = 0;
   state.tcCellColor = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
+  state.tcHistory = [];
   state.mineMask = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
   state.mfMinesPlaced = false;
   state.mfExploded = false;
@@ -1178,6 +1180,26 @@ function tricolorHasAnyLegalMove(shapeName, board) {
   return false;
 }
 
+// Any TRICOLOR_WINDOW pieces in a row always include all 3 colors, which
+// also caps a single-color streak at 3. Each draw picks uniformly among the
+// colors that keep that possible: with h of the window's earlier pieces
+// already dealt, the colors still missing from it can't outnumber the slots
+// left (this one included). Still exactly one rng() draw per piece, and it
+// depends only on earlier colors, never the board - so duels stay in sync.
+const TRICOLOR_WINDOW = 5;
+function drawTricolorColor() {
+  const recent = state.tcHistory.slice(-(TRICOLOR_WINDOW - 1));
+  const slotsAfter = TRICOLOR_WINDOW - 1 - recent.length;
+  const allowed = [];
+  for (let c = 0; c < TRICOLOR_COLORS.length; c++) {
+    const seen = new Set([...recent, c]);
+    if (TRICOLOR_COLORS.length - seen.size <= slotsAfter) allowed.push(c);
+  }
+  const color = allowed[Math.floor(rng() * allowed.length)];
+  state.tcHistory.push(color);
+  return color;
+}
+
 function countTricolorOpen(board) {
   return board.reduce((n, v) => n + (v !== 1 ? 1 : 0), 0);
 }
@@ -1416,9 +1438,8 @@ function spawnNextPiece() {
   state.lastDrawnShape = shapeName;
   state.selected = { shapeName, orientationIndex: 0 };
   // 3-Color: the piece's color is drawn right after the piece itself, from
-  // the same stream - one draw per piece, so the sequence never depends on
-  // the board.
-  if (state.mode === 'tricolor') state.tcColor = Math.floor(rng() * TRICOLOR_COLORS.length);
+  // the same stream (see drawTricolorColor()).
+  if (state.mode === 'tricolor') state.tcColor = drawTricolorColor();
   // Double Vision: fresh blocked squares for every piece, rolled once the
   // piece is known so the layout can be one it actually fits.
   if (state.mode === 'doublevision') rollDoubleVisionBlockedFor(shapeName);

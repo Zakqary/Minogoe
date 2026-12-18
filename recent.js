@@ -36,6 +36,7 @@ function formatSpTime(ms) {
 const DUEL_MODE_LABELS = {
   speedrun: 'Speedrun', eogonim: 'Eogonim', blight: 'Blight', godbot: 'GodBot',
   curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle',
+  gravity: 'Gravity', chain: 'Chain', doublevision: 'Double Vision', blitz: 'Blitz',
 };
 
 // A round's stored player{1,2}_result is the same {completed, metric,

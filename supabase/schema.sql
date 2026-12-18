@@ -5250,7 +5250,10 @@ create policy "Duel matches are publicly readable"
 -- comment at that time (drop-then-real-add moves to the new phase) - same
 -- discipline singleplayer_runs_mode_check has followed since Phase 49 (see
 -- Phase 60's own comment). It's a brand-new constraint as of this phase, so
--- there's nothing to neutralize yet.
+-- there's nothing to neutralize yet. (Phase 69 widens it. This inline check
+-- only applies when the table is first created - "create table if not
+-- exists" is a no-op on a re-run - so it never re-narrows anything; Phase
+-- 69 owns the constraint now.)
 create table if not exists public.duel_mode_stats (
   user_id uuid not null references public.profiles(id) on delete cascade,
   mode text not null check (mode in ('speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle')),
@@ -6222,3 +6225,14 @@ begin
   end if;
 end;
 $$;
+
+-- ---------- Phase 69: Gravity, Chain, Double Vision and Blitz join minigame duels ----------
+
+-- duel.js now deals these four modes too. Widens duel_mode_stats' mode
+-- check (Phase 61) so their per-round win/loss rows can be recorded -
+-- without this, submit_duel_result() would fail outright for any match that
+-- played one of them. All four are lower-is-better numeric scores, which
+-- the existing score_sum/scored_rounds columns (Phase 63) already handle.
+alter table public.duel_mode_stats drop constraint if exists duel_mode_stats_mode_check;
+alter table public.duel_mode_stats add constraint duel_mode_stats_mode_check
+  check (mode in ('speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gravity', 'chain', 'doublevision', 'blitz'));

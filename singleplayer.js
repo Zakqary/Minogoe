@@ -1034,7 +1034,11 @@ function rollDoubleVisionBlocked() {
       if (board[i] === 0) empty.push(i);
     }
     for (let k = 0; k < DOUBLEVISION_BLOCKED && empty.length > 0; k++) {
-      const pick = Math.floor(rng() * empty.length);
+      // rngSecondary, not rng: how many squares are empty (and how many
+      // re-rolls happen) depends on the board, so drawing from rng would
+      // shift the piece sequence - and in a duel, desync the two players'
+      // pieces the moment their boards differ.
+      const pick = Math.floor(rngSecondary() * empty.length);
       board[empty[pick]] = 2;
       empty.splice(pick, 1);
     }
@@ -3547,4 +3551,7 @@ window.SingleplayerEngine = {
   // rather than a separate ad hoc "time's up" code path.
   finishEogonimRun,
   finishBlightRun,
+  finishGravityRun,
+  finishChainRun,
+  finishDoubleVisionRun,
 };

@@ -43,11 +43,22 @@
 //   - Chain: Eogonim's scoring, but every piece after the first has to
 //     share an edge with the piece placed immediately before it (see
 //     chainTouchesLast()).
+//   - Minefield: hidden mines, Minesweeper-style - every placed square shows
+//     how many mines are around it, and a piece that covers a mine blows up
+//     (3 lives). Score is safe squares covered.
+//   - Double Vision: two 8x8 boards with different blocked squares; every
+//     piece goes at the same coordinates on both, so it has to be legal on
+//     both. Score is open squares across both boards.
 // Board size varies by mode (Speedrun: 9x9, everything else: 10x10) - see
 // BOARD_SIZES and setMode() below - so this is reassigned rather than a const.
 let BOARD_SIZE = 9;
-const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12, gauntlet: 10, gravity: 10, chain: 10 };
-const CELL_PX = 52;
+const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12, gauntlet: 10, gravity: 10, chain: 10, minefield: 10, doublevision: 8 };
+// Reassigned per mode by resizeCanvasForMode() - Double Vision draws two
+// boards side by side, so it uses smaller cells to fit the same 624px
+// board column every other mode does.
+const DEFAULT_CELL_PX = 52;
+const MODE_CELL_PX = { doublevision: 36 };
+let CELL_PX = DEFAULT_CELL_PX;
 
 // ---------- Seeded RNG (Duel mode only) ----------
 // Every RNG call site in this file defaults to real randomness (rng/
@@ -333,6 +344,15 @@ const state = {
   // Chain-only - cell indices of the most recently placed piece, which the
   // next placement has to touch. null before the first placement.
   chainLastCells: null,
+  // Minefield-only - mineMask marks hidden mines (1 = mine), placed only
+  // after the first piece lands so it's always safe. mfLastBlast is how
+  // many mines the most recent piece hit (0 if it was safe), for the banner.
+  mineMask: new Uint8Array(BOARD_SIZE * BOARD_SIZE),
+  mfMinesPlaced: false,
+  mfLives: 3,
+  mfLastBlast: 0,
+  // Double Vision-only - the second board. state.board is the left one.
+  board2: new Uint8Array(BOARD_SIZE * BOARD_SIZE),
 };
 
 // Used both for a brand new run (startRun()) AND between Ascension rounds
@@ -383,6 +403,11 @@ function resetBoardState() {
   state.gauntletRound = 1;
   state.gauntletDeadline = null;
   state.chainLastCells = null;
+  state.mineMask = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
+  state.mfMinesPlaced = false;
+  state.mfLives = MINEFIELD_LIVES;
+  state.mfLastBlast = 0;
+  state.board2 = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
 }
 
 // ---------- Placement legality ----------
@@ -423,6 +448,7 @@ function hasAnyLegalMove(shapeName, board) {
   // empty", so they need their own exhaustive checks.
   if (state.mode === 'gravity') return gravityHasAnyLegalMove(shapeName, board);
   if (state.mode === 'chain') return chainHasAnyLegalMove(shapeName, board);
+  if (state.mode === 'doublevision') return doubleVisionHasAnyLegalMove(shapeName, board);
   for (const orientation of ORIENTATIONS[shapeName]) {
     const maxDr = Math.max(...orientation.map((p) => p[0]));
     const maxDc = Math.max(...orientation.map((p) => p[1]));
@@ -921,10 +947,115 @@ function finishChainRun() {
   if (onRoundFinished) onRoundFinished();
 }
 
+// ---------- Minefield mode ----------
+const MINEFIELD_MINES = 12;
+const MINEFIELD_LIVES = 3;
+
+function neighbors8(cellIdx) {
+  const r = Math.floor(cellIdx / BOARD_SIZE), c = cellIdx % BOARD_SIZE;
+  const out = [];
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE) out.push(idx(nr, nc));
+    }
+  }
+  return out;
+}
+
+// Called once, right after the first piece lands - mines never go on or
+// next to that piece, the same "first click is always safe" rule
+// Minesweeper uses, so the run never ends on pure luck before you have any
+// numbers to read.
+function placeMines(safeCells) {
+  const excluded = new Set(safeCells);
+  for (const cellIdx of safeCells) for (const n of neighbors8(cellIdx)) excluded.add(n);
+  const candidates = [];
+  for (let i = 0; i < state.board.length; i++) if (state.board[i] === 0 && !excluded.has(i)) candidates.push(i);
+  for (let k = 0; k < MINEFIELD_MINES && candidates.length > 0; k++) {
+    const pick = Math.floor(rngSecondary() * candidates.length);
+    state.mineMask[candidates[pick]] = 1;
+    candidates.splice(pick, 1);
+  }
+  state.mfMinesPlaced = true;
+}
+
+function mineCountAround(cellIdx) {
+  return neighbors8(cellIdx).reduce((n, i) => n + state.mineMask[i], 0);
+}
+
+function countMinefieldCovered(board) {
+  return board.reduce((n, v) => n + (v === 1 ? 1 : 0), 0);
+}
+
+// Every square that isn't covered or already blown up is a mine - nothing
+// safe is left to cover.
+function minefieldCleared() {
+  if (!state.mfMinesPlaced) return false;
+  for (let i = 0; i < state.board.length; i++) if (state.board[i] === 0 && !state.mineMask[i]) return false;
+  return true;
+}
+
+function finishMinefieldRun() {
+  state.running = false;
+  state.finished = true;
+  state.failed = false;
+  // The board stops taking mouse input once the run ends, so a preview
+  // left over from the last hover would just sit there.
+  state.hover = null;
+  render();
+  saveModeScoreIfBest('submit_minefield_score', countMinefieldCovered(state.board));
+  if (onRoundFinished) onRoundFinished();
+}
+
+// ---------- Double Vision mode ----------
+const DOUBLEVISION_BLOCKED = 6;
+
+// Blocked squares are board value 2 on each board, picked independently so
+// the two boards never match.
+function setupDoubleVisionBoards() {
+  for (const board of [state.board, state.board2]) {
+    let placed = 0;
+    while (placed < DOUBLEVISION_BLOCKED) {
+      const i = Math.floor(rng() * board.length);
+      if (board[i] === 0) { board[i] = 2; placed++; }
+    }
+  }
+}
+
+function doubleVisionHasAnyLegalMove(shapeName, board) {
+  for (let oi = 0; oi < ORIENTATIONS[shapeName].length; oi++) {
+    for (let r0 = 0; r0 < BOARD_SIZE; r0++) {
+      for (let c0 = 0; c0 < BOARD_SIZE; c0++) {
+        if (isValidPlacement(shapeName, oi, r0, c0, board) && isValidPlacement(shapeName, oi, r0, c0, state.board2)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function countDoubleVisionOpen() {
+  let n = 0;
+  for (let i = 0; i < state.board.length; i++) n += (state.board[i] === 0 ? 1 : 0) + (state.board2[i] === 0 ? 1 : 0);
+  return n;
+}
+
+function finishDoubleVisionRun() {
+  state.running = false;
+  state.finished = true;
+  state.failed = false;
+  state.hover = null; // see finishMinefieldRun()
+  render();
+  saveModeScoreIfBest('submit_doublevision_score', countDoubleVisionOpen());
+  if (onRoundFinished) onRoundFinished();
+}
+
 // Every mode-specific rule layered on top of isValidPlacement()'s plain
 // "every square is empty and on the board" check.
 function placementRuleAllows(shapeName, orientationIndex, r0, c0) {
   if (state.mode === 'gravity') return r0 === gravityDropRow(shapeName, orientationIndex, c0, state.board);
+  if (state.mode === 'doublevision') return isValidPlacement(shapeName, orientationIndex, r0, c0, state.board2);
   if (state.mode === 'chain') return chainTouchesLast(shapeName, orientationIndex, r0, c0);
   return curseAllowsPlacement(shapeName, orientationIndex, r0, c0);
 }
@@ -1056,6 +1187,8 @@ function generatePuzzleVoidMask(hand, connectChance = PUZZLE_CONNECT_CHANCE) {
 // unfinished, which then made the next piece unplaceable anywhere and
 // incorrectly failed the run instead of recognizing a win.
 function isBoardComplete() {
+  // Minefield's hidden mines look empty but can never be filled.
+  if (state.mode === 'minefield') return minefieldCleared();
   // A void cell (shrink only - state.voidMask is all-zero everywhere else)
   // can never be filled, so it shouldn't block "complete" either.
   for (let i = 0; i < state.board.length; i++) {
@@ -1079,6 +1212,7 @@ function startRun() {
   if (state.mode === 'blight') {
     for (let i = 0; i < 5; i++) spawnDeadCell();
   }
+  if (state.mode === 'doublevision') setupDoubleVisionBoards();
   if (state.mode === 'godbot') {
     state.gbHand = drawGodbotHand();
     state.gbTurn = 'player';
@@ -1149,6 +1283,8 @@ function spawnNextPiece() {
     else if (state.mode === 'mutation') finishMutationRun();
     else if (state.mode === 'gravity') finishGravityRun();
     else if (state.mode === 'chain') finishChainRun();
+    else if (state.mode === 'minefield') finishMinefieldRun();
+    else if (state.mode === 'doublevision') finishDoubleVisionRun();
     else finishEogonimRun();
     return;
   }
@@ -1173,6 +1309,25 @@ function commitPlacement(r0, c0) {
   if (!isValidPlacement(shapeName, orientationIndex, r0, c0, state.board)) return;
   if (!placementRuleAllows(shapeName, orientationIndex, r0, c0)) return;
 
+  // Minefield: a piece covering any hidden mine blows up instead of being
+  // placed - every mine it touched is revealed (board value 2, never
+  // placeable again) and a life is lost.
+  if (state.mode === 'minefield') {
+    const hits = ORIENTATIONS[shapeName][orientationIndex]
+      .map(([dr, dc]) => idx(r0 + dr, c0 + dc))
+      .filter((cellIdx) => state.mineMask[cellIdx]);
+    state.mfLastBlast = hits.length;
+    if (hits.length > 0) {
+      for (const cellIdx of hits) state.board[cellIdx] = 2;
+      state.mfLives--;
+      state.selected = null;
+      state.hover = null;
+      if (state.mfLives <= 0 || minefieldCleared()) finishMinefieldRun();
+      else spawnNextPiece();
+      return;
+    }
+  }
+
   const id = state.nextPieceId++;
   const cells = [];
   for (const [dr, dc] of ORIENTATIONS[shapeName][orientationIndex]) {
@@ -1183,6 +1338,8 @@ function commitPlacement(r0, c0) {
   }
   state.pieceCells.set(id, cells);
   if (state.mode === 'chain') state.chainLastCells = cells;
+  if (state.mode === 'minefield' && !state.mfMinesPlaced) placeMines(cells);
+  if (state.mode === 'doublevision') for (const cellIdx of cells) state.board2[cellIdx] = 1;
 
   state.selected = null;
   state.hover = null;
@@ -1229,6 +1386,10 @@ function commitPlacement(r0, c0) {
     // Shrink above, just without either mode's extra wrinkle (no voidMask,
     // no dead squares).
     state.totalCaptured = countMutationOpenSquares(state.board);
+  } else if (state.mode === 'minefield') {
+    state.totalCaptured = countMinefieldCovered(state.board);
+  } else if (state.mode === 'doublevision') {
+    state.totalCaptured = countDoubleVisionOpen();
   } else {
     state.totalCaptured = computeCapturedCount(state.board);
   }
@@ -1257,6 +1418,10 @@ function commitPlacement(r0, c0) {
       finishGravityRun();
     } else if (state.mode === 'chain') {
       finishChainRun();
+    } else if (state.mode === 'minefield') {
+      finishMinefieldRun();
+    } else if (state.mode === 'doublevision') {
+      finishDoubleVisionRun();
     } else {
       // A completely full board is just a special case of "nothing fits
       // anywhere" for ascension too - same round-end evaluation either way.
@@ -2200,8 +2365,15 @@ function forceEndRun() {
 
 // ---------- Mode switching ----------
 function resizeCanvasForMode() {
-  canvas.width = BOARD_SIZE * CELL_PX;
+  CELL_PX = MODE_CELL_PX[state.mode] || DEFAULT_CELL_PX;
+  // Double Vision: two boards plus a one-cell gap between them.
+  canvas.width = (state.mode === 'doublevision' ? 2 * BOARD_SIZE + 1 : BOARD_SIZE) * CELL_PX;
   canvas.height = BOARD_SIZE * CELL_PX;
+}
+
+// Double Vision: x pixel offset of the right-hand board.
+function secondBoardX() {
+  return (BOARD_SIZE + 1) * CELL_PX;
 }
 
 // Switching mid-run is blocked (the Start button becomes Restart, and the
@@ -2229,12 +2401,14 @@ const MODE_TITLES = {
   speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim',
   ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink',
   mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain',
+  minefield: 'Minefield', doublevision: 'Double Vision',
 };
 const LEADERBOARD_TITLES = {
   speedrun: 'Top Times', eogonim: 'Lowest Scores', blindeogonim: 'Lowest Scores',
   ascension: 'Deepest Runs', blight: 'Highest Scores', godbot: 'Best Differential', curse: 'Fewest Open Squares',
   shrink: 'Lowest Losses', mutation: 'Fewest Open Squares', puzzle: 'Top Times',
   gauntlet: 'Most Rounds Survived', gravity: 'Lowest Scores', chain: 'Lowest Scores',
+  minefield: 'Most Squares Covered', doublevision: 'Fewest Open Squares',
 };
 // Every mode's tab button and How-to-Play list, by element id. Tab ids are
 // looked up with ?. since duel.html only carries hidden copies of the
@@ -2244,12 +2418,14 @@ const MODE_TAB_IDS = {
   ascension: 'spTabAscension', blight: 'spTabBlight', godbot: 'spTabGodbot', curse: 'spTabCurse',
   shrink: 'spTabShrink', mutation: 'spTabMutation', puzzle: 'spTabPuzzle',
   gauntlet: 'spTabGauntlet', gravity: 'spTabGravity', chain: 'spTabChain',
+  minefield: 'spTabMinefield', doublevision: 'spTabDoubleVision',
 };
 const MODE_RULES_IDS = {
   speedrun: 'spRulesSpeedrun', eogonim: 'spRulesEogonim', blindeogonim: 'spRulesBlindEogonim',
   ascension: 'spRulesAscension', blight: 'spRulesBlight', godbot: 'spRulesGodbot', curse: 'spRulesCurse',
   shrink: 'spRulesShrink', mutation: 'spRulesMutation', puzzle: 'spRulesPuzzle',
   gauntlet: 'spRulesGauntlet', gravity: 'spRulesGravity', chain: 'spRulesChain',
+  minefield: 'spRulesMinefield', doublevision: 'spRulesDoubleVision',
 };
 
 function updateModeUI() {
@@ -2273,6 +2449,8 @@ function updateModeUI() {
   document.getElementById('spTimer').textContent =
     (mode === 'eogonim' || mode === 'blindeogonim' || mode === 'blight' || mode === 'gravity' || mode === 'chain') ? 'Captured: 0'
     : mode === 'gauntlet' ? `Round 1 - ${formatTime(gauntletRoundMs(1))}`
+    : mode === 'minefield' ? `Covered: 0 - Lives: ${MINEFIELD_LIVES}`
+    : mode === 'doublevision' ? 'Open squares: 0'
     : mode === 'ascension' ? `Round 1 - 0/${ascensionThreshold(1)}`
     : mode === 'godbot' ? 'You: 0 - Bot: 0'
     : mode === 'curse' ? 'Open squares: 0'
@@ -2329,30 +2507,78 @@ function drawBoard() {
   // owned, dead/blighted, cleared pocket), not "whose pieces," and must
   // stay fixed regardless of what the player has equipped.
   const myColor = pieceColorHex(Auth.getProfile()?.piece_color_id) || '#5b7fd9';
-  for (let r = 0; r < BOARD_SIZE; r++) {
-    for (let c = 0; c < BOARD_SIZE; c++) {
-      const cellIdx = idx(r, c);
-      // Shrink only - a void cell is permanently gone, rendered like the
-      // main game's own custom board shapes (an explicit "cut out" color
-      // rather than looking like a normal empty square).
-      if (state.voidMask[cellIdx]) {
-        ctx.fillStyle = '#0b0a0e';
-        ctx.fillRect(c * CELL_PX, r * CELL_PX, CELL_PX, CELL_PX);
-        continue;
+  // Every mode draws one board at x = 0 - Double Vision draws a second one
+  // to its right, past a one-cell gap.
+  const panels = state.mode === 'doublevision'
+    ? [{ board: state.board, x: 0 }, { board: state.board2, x: secondBoardX() }]
+    : [{ board: state.board, x: 0 }];
+  const boardPx = BOARD_SIZE * CELL_PX;
+  if (state.mode === 'doublevision') {
+    // The one-cell gap between the two boards - darker than an empty
+    // square so it doesn't read as part of the left board.
+    ctx.fillStyle = '#0b0a0e';
+    ctx.fillRect(boardPx, 0, CELL_PX, canvas.height);
+  }
+  for (const { board, x: xOff } of panels) {
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        const cellIdx = idx(r, c);
+        // Shrink only - a void cell is permanently gone, rendered like the
+        // main game's own custom board shapes (an explicit "cut out" color
+        // rather than looking like a normal empty square).
+        if (state.voidMask[cellIdx]) {
+          ctx.fillStyle = '#0b0a0e';
+          ctx.fillRect(xOff + c * CELL_PX, r * CELL_PX, CELL_PX, CELL_PX);
+          continue;
+        }
+        const val = hidePieces ? 0 : board[cellIdx];
+        ctx.fillStyle = val === 1 ? myColor
+          : val === 2 ? (state.mode === 'godbot' ? '#d97a52'
+            : state.mode === 'minefield' ? '#8a2b35'
+            : (state.mode === 'blight' || state.mode === 'curse' || state.mode === 'doublevision') ? deadColor
+            : '#74ae82')
+          : val === 3 ? deadColor // GodBot's "blight one of your territories" bonus action only - see pickGodbotBlightTarget()
+          : '#1e1b24';
+        ctx.fillRect(xOff + c * CELL_PX, r * CELL_PX, CELL_PX, CELL_PX);
       }
-      const val = hidePieces ? 0 : state.board[cellIdx];
-      ctx.fillStyle = val === 1 ? myColor
-        : val === 2 ? (state.mode === 'godbot' ? '#d97a52' : (state.mode === 'blight' || state.mode === 'curse') ? deadColor : '#74ae82')
-        : val === 3 ? deadColor // GodBot's "blight one of your territories" bonus action only - see pickGodbotBlightTarget()
-        : '#1e1b24';
-      ctx.fillRect(c * CELL_PX, r * CELL_PX, CELL_PX, CELL_PX);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= BOARD_SIZE; i++) {
+      ctx.beginPath(); ctx.moveTo(xOff + i * CELL_PX, 0); ctx.lineTo(xOff + i * CELL_PX, boardPx); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(xOff, i * CELL_PX); ctx.lineTo(xOff + boardPx, i * CELL_PX); ctx.stroke();
     }
   }
-  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= BOARD_SIZE; i++) {
-    ctx.beginPath(); ctx.moveTo(i * CELL_PX, 0); ctx.lineTo(i * CELL_PX, canvas.height); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, i * CELL_PX); ctx.lineTo(canvas.width, i * CELL_PX); ctx.stroke();
+
+  // Minefield - every covered square shows its neighboring mine count (0
+  // left blank, like Minesweeper), blown-up mines get an X, and once the
+  // run ends every remaining hidden mine is revealed.
+  if (state.mode === 'minefield' && state.mfMinesPlaced) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold ${Math.round(CELL_PX * 0.5)}px Manrope, sans-serif`;
+    for (let i = 0; i < state.board.length; i++) {
+      const r = Math.floor(i / BOARD_SIZE), c = i % BOARD_SIZE;
+      const cx = c * CELL_PX + CELL_PX / 2, cy = r * CELL_PX + CELL_PX / 2;
+      if (state.board[i] === 1) {
+        const n = mineCountAround(i);
+        if (n > 0) {
+          ctx.fillStyle = 'rgba(0,0,0,0.45)';
+          ctx.fillText(String(n), cx + 1, cy + 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(String(n), cx, cy + 1);
+        }
+      } else if (state.board[i] === 2) {
+        ctx.strokeStyle = '#ffd0d0';
+        ctx.lineWidth = 3;
+        const k = CELL_PX * 0.28;
+        ctx.beginPath(); ctx.moveTo(cx - k, cy - k); ctx.lineTo(cx + k, cy + k); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx + k, cy - k); ctx.lineTo(cx - k, cy + k); ctx.stroke();
+      } else if (state.finished && state.mineMask[i]) {
+        ctx.fillStyle = '#c94a55';
+        ctx.beginPath(); ctx.arc(cx, cy, CELL_PX * 0.2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
   }
 
   // Chain only - outline the piece the next placement has to touch.
@@ -2369,18 +2595,26 @@ function drawBoard() {
   // entirely for that one placement - the whole point is placing blind.
   const skipPreview = state.mode === 'curse' && state.curseActive === 'invisible';
   if (state.selected && state.hover && !skipPreview) {
-    const orientation = ORIENTATIONS[state.selected.shapeName][state.selected.orientationIndex];
-    // Blind Eogonim never color-codes valid vs. invalid - doing so would
-    // just tell the player exactly which hidden squares are occupied by
-    // hovering over them, defeating the entire memory mechanic. Every
-    // other mode keeps the normal blue/gray valid/invalid preview.
-    ctx.fillStyle = state.mode === 'blindeogonim'
-      ? 'rgba(255,255,255,0.35)'
-      : state.hover.valid ? hexToRgba(myColor, 0.55) : 'rgba(140,140,140,0.5)';
-    for (const [dr, dc] of orientation) {
-      const r = state.hover.r0 + dr, c = state.hover.c0 + dc;
-      if (r < 0 || r >= BOARD_SIZE || c < 0 || c >= BOARD_SIZE) continue;
-      ctx.fillRect(c * CELL_PX, r * CELL_PX, CELL_PX, CELL_PX);
+    const { shapeName, orientationIndex } = state.selected;
+    const orientation = ORIENTATIONS[shapeName][orientationIndex];
+    for (const { board, x: xOff } of panels) {
+      // Blind Eogonim never color-codes valid vs. invalid - doing so would
+      // just tell the player exactly which hidden squares are occupied by
+      // hovering over them, defeating the entire memory mechanic. Double
+      // Vision colors each board's ghost by whether THAT board allows it,
+      // so it's clear which one is in the way. Every other mode keeps the
+      // normal blue/gray valid/invalid preview.
+      const valid = state.mode === 'doublevision'
+        ? isValidPlacement(shapeName, orientationIndex, state.hover.r0, state.hover.c0, board)
+        : state.hover.valid;
+      ctx.fillStyle = state.mode === 'blindeogonim'
+        ? 'rgba(255,255,255,0.35)'
+        : valid ? hexToRgba(myColor, 0.55) : 'rgba(140,140,140,0.5)';
+      for (const [dr, dc] of orientation) {
+        const r = state.hover.r0 + dr, c = state.hover.c0 + dc;
+        if (r < 0 || r >= BOARD_SIZE || c < 0 || c >= BOARD_SIZE) continue;
+        ctx.fillRect(xOff + c * CELL_PX, r * CELL_PX, CELL_PX, CELL_PX);
+      }
     }
   }
 }
@@ -2446,6 +2680,11 @@ function render() {
     document.getElementById('spTimer').textContent = state.running ? gauntletTimerText()
       : state.finished ? `Survived: ${cleared} round${cleared === 1 ? '' : 's'}`
       : `Round 1 - ${formatTime(gauntletRoundMs(1))}`;
+  } else if (state.mode === 'minefield') {
+    const lives = state.running || state.finished ? state.mfLives : MINEFIELD_LIVES;
+    document.getElementById('spTimer').textContent = `Covered: ${countMinefieldCovered(state.board)} - Lives: ${lives}`;
+  } else if (state.mode === 'doublevision') {
+    document.getElementById('spTimer').textContent = `Open squares: ${state.running || state.finished ? countDoubleVisionOpen() : 0}`;
   }
 
   if (!state.running && !state.finished) {
@@ -2474,7 +2713,11 @@ function render() {
                           ? "Pieces drop from the top and fall until they land. Pick a column and an orientation - keep your captured territory as low as possible."
                           : state.mode === 'chain'
                             ? "Every piece has to touch the one you placed right before it. Keep your captured territory as low as possible."
-                            : "You'll get one random piece at a time - place it anywhere it fits.";
+                            : state.mode === 'minefield'
+                              ? `${MINEFIELD_MINES} mines are hidden on the board. Every square you cover shows how many mines touch it - cover a mine and your piece blows up. ${MINEFIELD_LIVES} lives. Cover as many safe squares as you can.`
+                              : state.mode === 'doublevision'
+                                ? 'Two boards, different blocked squares. Every piece goes in the same spot on both boards, so it has to fit on both. Leave as few open squares as you can.'
+                                : "You'll get one random piece at a time - place it anywhere it fits.";
   } else if (state.mode === 'gauntlet' && state.finished) {
     const cleared = state.gauntletRound - 1;
     banner.textContent = `Time's up! Survived ${cleared} round${cleared === 1 ? '' : 's'}`;
@@ -2484,6 +2727,28 @@ function render() {
     pieceInfo.textContent = state.selected
       ? `Placing ${state.selected.shapeName}. Click the board to place, or press Q/E / scroll to rotate. Click a placed piece to take it back.`
       : 'Pick a piece from your hand below, or click a placed piece to take it back.';
+  } else if (state.mode === 'minefield' && state.finished) {
+    const covered = countMinefieldCovered(state.board);
+    banner.textContent = minefieldCleared()
+      ? `Field cleared! Covered all ${covered} safe squares`
+      : state.mfLives <= 0
+        ? `Out of lives. Covered ${covered} square${covered === 1 ? '' : 's'}`
+        : `No room left. Covered ${covered} square${covered === 1 ? '' : 's'}`;
+    pieceInfo.textContent = 'Every mine is revealed above. Click Restart to try for more.';
+  } else if (state.mode === 'minefield' && state.selected) {
+    banner.textContent = state.mfLastBlast > 0
+      ? `Boom! ${state.mfLives} ${state.mfLives === 1 ? 'life' : 'lives'} left`
+      : 'Go!';
+    pieceInfo.textContent = state.mfMinesPlaced
+      ? `Placing ${state.selected.shapeName}. Numbers show how many mines touch each covered square. Press Q/E / scroll to rotate.`
+      : `Placing ${state.selected.shapeName}. Your first piece is always safe - mines are placed after it lands. Press Q/E / scroll to rotate.`;
+  } else if (state.mode === 'doublevision' && state.finished) {
+    const open = countDoubleVisionOpen();
+    banner.textContent = `Run over. ${open} open square${open === 1 ? '' : 's'} left`;
+    pieceInfo.textContent = 'Click Restart to try for fewer.';
+  } else if (state.mode === 'doublevision' && state.selected) {
+    banner.textContent = 'Go!';
+    pieceInfo.textContent = `Placing ${state.selected.shapeName} on both boards at once - point at either one. Press Q/E / scroll to rotate.`;
   } else if ((state.mode === 'gravity' || state.mode === 'chain') && state.finished) {
     banner.textContent = `Run over. Captured ${state.totalCaptured} square${state.totalCaptured === 1 ? '' : 's'}`;
     pieceInfo.textContent = 'Click Restart to try for a lower score.';
@@ -2704,7 +2969,11 @@ function getBoardCell(clientX, clientY) {
   const scaleY = canvas.height / rect.height;
   const x = (clientX - rect.left) * scaleX;
   const y = (clientY - rect.top) * scaleY;
-  return { row: Math.floor(y / CELL_PX), col: Math.floor(x / CELL_PX) };
+  let col = Math.floor(x / CELL_PX);
+  // Double Vision: pointing at the right-hand board aims at the same
+  // coordinates as the left one.
+  if (state.mode === 'doublevision' && col > BOARD_SIZE) col -= BOARD_SIZE + 1;
+  return { row: Math.floor(y / CELL_PX), col };
 }
 
 canvas.addEventListener('mousemove', (e) => {
@@ -3061,7 +3330,7 @@ async function refreshLeaderboard() {
   // squares/open squares) - ascension (rounds cleared), blight (captured
   // territory, maximized), and godbot (score differential, maximized) are
   // the ones where more is better.
-  const ascending = mode !== 'ascension' && mode !== 'blight' && mode !== 'godbot' && mode !== 'gauntlet';
+  const ascending = mode !== 'ascension' && mode !== 'blight' && mode !== 'godbot' && mode !== 'gauntlet' && mode !== 'minefield';
   const { data, error } = await supabaseClient
     .from('singleplayer_runs')
     .select(`${scoreColumn}, profiles(id, username, avatar_id, title_id)`)

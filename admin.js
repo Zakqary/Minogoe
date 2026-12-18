@@ -118,7 +118,7 @@ function formatTimeMs(ms) {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 
-const RECORD_MODE_LABELS = { speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim', ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain' };
+const RECORD_MODE_LABELS = { speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim', ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain', minefield: 'Minefield', doublevision: 'Double Vision' };
 
 function formatRecordValue(mode, value) {
   if (mode === 'speedrun' || mode === 'puzzle') return formatTimeMs(value);
@@ -127,6 +127,8 @@ function formatRecordValue(mode, value) {
   if (mode === 'curse') return `${value} open`;
   if (mode === 'shrink') return `${value} lost`;
   if (mode === 'mutation') return `${value} open`;
+  if (mode === 'minefield') return `${value} covered`;
+  if (mode === 'doublevision') return `${value} open`;
   return `${value} captured`;
 }
 

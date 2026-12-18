@@ -312,6 +312,20 @@ async function renderProfilePage() {
           .eq('mode', run.mode)
           .lt('score', run.score);
         boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">${run.mode === 'gravity' ? 'Gravity' : 'Chain'} &middot; ${run.score} captured</div></div>`);
+      } else if (run.mode === 'minefield') {
+        const { count } = await supabaseClient
+          .from('singleplayer_runs')
+          .select('id', { count: 'exact', head: true })
+          .eq('mode', 'minefield')
+          .gt('score', run.score);
+        boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">Minefield &middot; ${run.score} covered</div></div>`);
+      } else if (run.mode === 'doublevision') {
+        const { count } = await supabaseClient
+          .from('singleplayer_runs')
+          .select('id', { count: 'exact', head: true })
+          .eq('mode', 'doublevision')
+          .lt('score', run.score);
+        boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">Double Vision &middot; ${run.score} open</div></div>`);
       }
     }
     if (boxes.length > 0) {

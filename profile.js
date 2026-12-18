@@ -305,13 +305,13 @@ async function renderProfilePage() {
           .eq('mode', 'gauntlet')
           .gt('score', run.score);
         boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">Gauntlet &middot; ${run.score} round${run.score === 1 ? '' : 's'}</div></div>`);
-      } else if (run.mode === 'gravity' || run.mode === 'chain') {
+      } else if (run.mode === 'gravity' || run.mode === 'chain' || run.mode === 'blitz') {
         const { count } = await supabaseClient
           .from('singleplayer_runs')
           .select('id', { count: 'exact', head: true })
           .eq('mode', run.mode)
           .lt('score', run.score);
-        boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">${run.mode === 'gravity' ? 'Gravity' : 'Chain'} &middot; ${run.score} captured</div></div>`);
+        boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">${{ gravity: 'Gravity', chain: 'Chain', blitz: 'Blitz' }[run.mode]} &middot; ${run.score} captured</div></div>`);
       } else if (run.mode === 'minefield') {
         const { count } = await supabaseClient
           .from('singleplayer_runs')

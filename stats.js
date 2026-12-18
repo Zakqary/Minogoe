@@ -245,8 +245,8 @@ function timeAgo(isoString) {
   return `${years}y ago`;
 }
 
-const RECORD_MODE_LABELS = { speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim', ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain', minefield: 'Minefield', doublevision: 'Double Vision' };
-const RECORD_MODE_COLORS = { speedrun: '#5b7fd9', eogonim: 'var(--accent)', blindeogonim: '#8b6fd9', ascension: '#6fbf73', blight: '#c05c5c', godbot: '#d95b8f', curse: '#5bc2d9', shrink: '#a8d84a', mutation: '#d9895b', puzzle: '#6fa8d9', gauntlet: '#e0b04a', gravity: '#9a7fd9', chain: '#5bd9a2', minefield: '#d95b5b', doublevision: '#5b9ad9' };
+const RECORD_MODE_LABELS = { speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim', ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain', minefield: 'Minefield', doublevision: 'Double Vision', blitz: 'Blitz' };
+const RECORD_MODE_COLORS = { speedrun: '#5b7fd9', eogonim: 'var(--accent)', blindeogonim: '#8b6fd9', ascension: '#6fbf73', blight: '#c05c5c', godbot: '#d95b8f', curse: '#5bc2d9', shrink: '#a8d84a', mutation: '#d9895b', puzzle: '#6fa8d9', gauntlet: '#e0b04a', gravity: '#9a7fd9', chain: '#5bd9a2', minefield: '#d95b5b', doublevision: '#5b9ad9', blitz: '#d9c25b' };
 
 function formatRecordValue(mode, value) {
   if (mode === 'speedrun' || mode === 'puzzle') return formatTimeMs(value);
@@ -372,7 +372,7 @@ async function renderStatsPage() {
     eloChart = '<p class="stats-chart-empty">Not enough ranked players yet.</p>';
   }
 
-  const recordsByMode = { speedrun: [], eogonim: [], blindeogonim: [], ascension: [], blight: [], godbot: [], curse: [], shrink: [], mutation: [], puzzle: [], gauntlet: [], gravity: [], chain: [], minefield: [], doublevision: [] };
+  const recordsByMode = { speedrun: [], eogonim: [], blindeogonim: [], ascension: [], blight: [], godbot: [], curse: [], shrink: [], mutation: [], puzzle: [], gauntlet: [], gravity: [], chain: [], minefield: [], doublevision: [], blitz: [] };
   for (const row of recordProgression.data || []) {
     if (recordsByMode[row.mode]) recordsByMode[row.mode].push(row);
   }

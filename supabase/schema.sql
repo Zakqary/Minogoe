@@ -5061,7 +5061,7 @@ $$;
 -- wider version. See Phase 49's own comment above for the full story of
 -- how that landmine pattern actually broke a re-run in practice; the
 -- constraint is correctly left owned by whichever phase touches it LAST
--- (Phase 67 today) - do not add a narrower version of either constraint
+-- (Phase 68 today) - do not add a narrower version of either constraint
 -- here again.
 
 -- Reuses the existing "score" column exactly like every mode after Speedrun
@@ -6043,33 +6043,13 @@ $$;
 
 -- ---------- Phase 67: singleplayer "Minefield" and "Double Vision" modes ----------
 
--- Owns both singleplayer_runs constraints now (see Phase 66's note) - do
--- not add a narrower version of either in any earlier phase.
-alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_check;
-alter table public.singleplayer_runs add constraint singleplayer_runs_mode_check check (mode in ('speedrun', 'eogonim', 'blindeogonim', 'ascension', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gauntlet', 'gravity', 'chain', 'minefield', 'doublevision'));
-
--- Both new modes use the "score" column: Minefield's is safe squares
--- covered on a 10x10 board (higher is better), Double Vision's is open
--- squares left across two 8x8 boards (lower is better).
-alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_fields_check;
-alter table public.singleplayer_runs add constraint singleplayer_runs_mode_fields_check
-  check (
-    (mode = 'speedrun' and time_ms is not null and score is null)
-    or (mode = 'eogonim' and score is not null and time_ms is null)
-    or (mode = 'blindeogonim' and score is not null and time_ms is null)
-    or (mode = 'ascension' and score is not null and time_ms is null)
-    or (mode = 'blight' and score is not null and time_ms is null)
-    or (mode = 'godbot' and score is not null and time_ms is null)
-    or (mode = 'curse' and score is not null and time_ms is null)
-    or (mode = 'shrink' and score is not null and time_ms is null)
-    or (mode = 'mutation' and score is not null and time_ms is null)
-    or (mode = 'puzzle' and time_ms is not null and score is null)
-    or (mode = 'gauntlet' and score is not null and time_ms is null)
-    or (mode = 'gravity' and score is not null and time_ms is null)
-    or (mode = 'chain' and score is not null and time_ms is null)
-    or (mode = 'minefield' and score is not null and time_ms is null)
-    or (mode = 'doublevision' and score is not null and time_ms is null)
-  );
+-- Phase 68 below widens singleplayer_runs_mode_check/_mode_fields_check
+-- again (blitz) and now owns both - this phase's own narrower
+-- add-constraint statements were removed for the same re-run reason Phase
+-- 59/60/66 give above. Both modes here use the "score" column:
+-- Minefield's is safe squares covered on a 10x10 board (higher is better),
+-- Double Vision's is squares no piece covers across two 8x8 boards (lower
+-- is better).
 
 -- Higher is better. 100 cells minus at least one mine can never all be
 -- covered, so 99 is a safe upper bound.
@@ -6176,4 +6156,69 @@ as $$
   from with_prev
   where prev_best is distinct from running_best
   order by mode, achieved_at;
+$$;
+
+-- ---------- Phase 68: singleplayer "Blitz" mode ----------
+
+-- Owns both singleplayer_runs constraints now (see Phase 67's note) - do
+-- not add a narrower version of either in any earlier phase.
+alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_check;
+alter table public.singleplayer_runs add constraint singleplayer_runs_mode_check check (mode in ('speedrun', 'eogonim', 'blindeogonim', 'ascension', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gauntlet', 'gravity', 'chain', 'minefield', 'doublevision', 'blitz'));
+
+-- Blitz uses the "score" column: Eogonim-style captured territory on a
+-- 10x10 board (lower is better).
+alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_fields_check;
+alter table public.singleplayer_runs add constraint singleplayer_runs_mode_fields_check
+  check (
+    (mode = 'speedrun' and time_ms is not null and score is null)
+    or (mode = 'eogonim' and score is not null and time_ms is null)
+    or (mode = 'blindeogonim' and score is not null and time_ms is null)
+    or (mode = 'ascension' and score is not null and time_ms is null)
+    or (mode = 'blight' and score is not null and time_ms is null)
+    or (mode = 'godbot' and score is not null and time_ms is null)
+    or (mode = 'curse' and score is not null and time_ms is null)
+    or (mode = 'shrink' and score is not null and time_ms is null)
+    or (mode = 'mutation' and score is not null and time_ms is null)
+    or (mode = 'puzzle' and time_ms is not null and score is null)
+    or (mode = 'gauntlet' and score is not null and time_ms is null)
+    or (mode = 'gravity' and score is not null and time_ms is null)
+    or (mode = 'chain' and score is not null and time_ms is null)
+    or (mode = 'minefield' and score is not null and time_ms is null)
+    or (mode = 'doublevision' and score is not null and time_ms is null)
+    or (mode = 'blitz' and score is not null and time_ms is null)
+  );
+
+-- Same discipline as submit_singleplayer_score() (Eogonim) - lower is
+-- better, 0-100 on a 10x10 board. get_record_progression() needs no
+-- change: blitz falls into its lower-is-better default.
+create or replace function public.submit_blitz_score(p_score integer)
+returns integer
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  existing_score integer;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_score is null or p_score < 0 or p_score > 100 then
+    raise exception 'Invalid score';
+  end if;
+
+  select score into existing_score from public.singleplayer_runs where user_id = uid and mode = 'blitz' for update;
+
+  if existing_score is null then
+    insert into public.singleplayer_runs (user_id, mode, score) values (uid, 'blitz', p_score);
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'blitz', p_score);
+    return p_score;
+  elsif p_score < existing_score then
+    update public.singleplayer_runs set score = p_score, completed_at = now() where user_id = uid and mode = 'blitz';
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'blitz', p_score);
+    return p_score;
+  else
+    return existing_score;
+  end if;
+end;
 $$;

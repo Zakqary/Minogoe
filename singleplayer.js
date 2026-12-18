@@ -49,10 +49,12 @@
 //   - Double Vision: two 8x8 boards whose blocked squares are re-rolled for
 //     every piece; every piece goes at the same coordinates on both, so it
 //     has to be legal on both. Score is squares left uncovered.
+//   - Blitz: Eogonim with a 3-second clock on every piece - run out of
+//     time and the piece drops into a random legal spot for you.
 // Board size varies by mode (Speedrun: 9x9, everything else: 10x10) - see
 // BOARD_SIZES and setMode() below - so this is reassigned rather than a const.
 let BOARD_SIZE = 9;
-const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12, gauntlet: 10, gravity: 10, chain: 10, minefield: 10, doublevision: 8 };
+const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12, gauntlet: 10, gravity: 10, chain: 10, minefield: 10, doublevision: 8, blitz: 10 };
 // Reassigned per mode by resizeCanvasForMode() - Double Vision draws two
 // boards side by side, so it uses smaller cells to fit the same 624px
 // board column every other mode does.
@@ -352,6 +354,12 @@ const state = {
   mfExploded: false,
   // Double Vision-only - the second board. state.board is the left one.
   board2: new Uint8Array(BOARD_SIZE * BOARD_SIZE),
+  // Blitz-only - when the current piece's clock runs out (Date.now() ms),
+  // and how many pieces the clock has placed for you this run.
+  blitzDeadline: null,
+  blitzAutoPlaced: 0,
+  blitzPlacingAuto: false,
+  blitzLastWasAuto: false,
 };
 
 // Used both for a brand new run (startRun()) AND between Ascension rounds
@@ -406,6 +414,10 @@ function resetBoardState() {
   state.mfMinesPlaced = false;
   state.mfExploded = false;
   state.board2 = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
+  state.blitzDeadline = null;
+  state.blitzAutoPlaced = 0;
+  state.blitzPlacingAuto = false;
+  state.blitzLastWasAuto = false;
 }
 
 // ---------- Placement legality ----------
@@ -1072,6 +1084,57 @@ function finishDoubleVisionRun() {
   if (onRoundFinished) onRoundFinished();
 }
 
+// ---------- Blitz mode ----------
+const BLITZ_PIECE_MS = 3000;
+
+// The clock ran out - drop the current piece into a uniformly random legal
+// spot (any orientation). spawnNextPiece() only ever deals a piece that has
+// at least one, so this always finds somewhere.
+function blitzAutoPlace() {
+  if (!state.running || !state.selected) return;
+  const { shapeName } = state.selected;
+  const spots = [];
+  for (let oi = 0; oi < ORIENTATIONS[shapeName].length; oi++) {
+    for (let r0 = 0; r0 < BOARD_SIZE; r0++) {
+      for (let c0 = 0; c0 < BOARD_SIZE; c0++) {
+        if (isValidPlacement(shapeName, oi, r0, c0, state.board)) spots.push([oi, r0, c0]);
+      }
+    }
+  }
+  if (spots.length === 0) return;
+  const [oi, r0, c0] = spots[Math.floor(Math.random() * spots.length)];
+  state.selected.orientationIndex = oi;
+  state.blitzAutoPlaced++;
+  state.blitzPlacingAuto = true;
+  commitPlacement(r0, c0);
+}
+
+function blitzSecondsLeft() {
+  return Math.max(0, (state.blitzDeadline ?? Date.now()) - Date.now()) / 1000;
+}
+
+// Runs on the shared 50ms timer tick while a Blitz run is going.
+function blitzTick() {
+  if (!state.running) return;
+  if (state.blitzDeadline !== null && Date.now() >= state.blitzDeadline) {
+    blitzAutoPlace();
+    return;
+  }
+  document.getElementById('spBanner').textContent = `${blitzSecondsLeft().toFixed(1)}s`;
+}
+
+function finishBlitzRun() {
+  state.running = false;
+  state.finished = true;
+  state.failed = false;
+  state.hover = null;
+  state.blitzDeadline = null;
+  stopTimerTick();
+  render();
+  saveModeScoreIfBest('submit_blitz_score', state.totalCaptured);
+  if (onRoundFinished) onRoundFinished();
+}
+
 // Every mode-specific rule layered on top of isValidPlacement()'s plain
 // "every square is empty and on the board" check.
 function placementRuleAllows(shapeName, orientationIndex, r0, c0) {
@@ -1241,6 +1304,7 @@ function startRun() {
     state.startTime = Date.now();
     startTimerTick();
   }
+  if (state.mode === 'blitz') startTimerTick();
   state.running = true;
   if (state.mode === 'gauntlet') {
     startGauntletRound(1);
@@ -1308,6 +1372,7 @@ function spawnNextPiece() {
     else if (state.mode === 'chain') finishChainRun();
     else if (state.mode === 'minefield') finishMinefieldRun();
     else if (state.mode === 'doublevision') finishDoubleVisionRun();
+    else if (state.mode === 'blitz') finishBlitzRun();
     else finishEogonimRun();
     return;
   }
@@ -1316,6 +1381,8 @@ function spawnNextPiece() {
   // recomputeHover() below, since curseAllowsPlacement() (used inside it)
   // reads it.
   if (state.mode === 'curse') state.curseActive = rollCurse(shapeName, state.board);
+  // Blitz: the new piece's clock starts the moment it's dealt.
+  if (state.mode === 'blitz') state.blitzDeadline = Date.now() + BLITZ_PIECE_MS;
   recomputeHover();
   render();
 }
@@ -1331,6 +1398,13 @@ function commitPlacement(r0, c0) {
   const { shapeName, orientationIndex } = state.selected;
   if (!isValidPlacement(shapeName, orientationIndex, r0, c0, state.board)) return;
   if (!placementRuleAllows(shapeName, orientationIndex, r0, c0)) return;
+  // Blitz: blitzAutoPlace() raises blitzPlacingAuto just before calling in,
+  // so this records whether THIS placement was the clock's or a click -
+  // the banner only says "Too slow" right after the clock placed one.
+  if (state.mode === 'blitz') {
+    state.blitzLastWasAuto = state.blitzPlacingAuto;
+    state.blitzPlacingAuto = false;
+  }
 
   // Minefield: a piece covering any hidden mine blows up instead of being
   // placed, and the run is over - every mine it touched is marked as the
@@ -1441,6 +1515,8 @@ function commitPlacement(r0, c0) {
       finishMinefieldRun();
     } else if (state.mode === 'doublevision') {
       finishDoubleVisionRun();
+    } else if (state.mode === 'blitz') {
+      finishBlitzRun();
     } else {
       // A completely full board is just a special case of "nothing fits
       // anywhere" for ascension too - same round-end evaluation either way.
@@ -2348,6 +2424,7 @@ function formatTime(ms) {
 function startTimerTick() {
   stopTimerTick();
   timerInterval = setInterval(() => {
+    if (state.mode === 'blitz') { blitzTick(); return; }
     if (state.mode === 'gauntlet') {
       if (state.running && Date.now() >= state.gauntletDeadline) { finishGauntletRun(); return; }
       document.getElementById('spTimer').textContent = gauntletTimerText();
@@ -2420,14 +2497,14 @@ const MODE_TITLES = {
   speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim',
   ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink',
   mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain',
-  minefield: 'Minefield', doublevision: 'Double Vision',
+  minefield: 'Minefield', doublevision: 'Double Vision', blitz: 'Blitz',
 };
 const LEADERBOARD_TITLES = {
   speedrun: 'Top Times', eogonim: 'Lowest Scores', blindeogonim: 'Lowest Scores',
   ascension: 'Deepest Runs', blight: 'Highest Scores', godbot: 'Best Differential', curse: 'Fewest Open Squares',
   shrink: 'Lowest Losses', mutation: 'Fewest Open Squares', puzzle: 'Top Times',
   gauntlet: 'Most Rounds Survived', gravity: 'Lowest Scores', chain: 'Lowest Scores',
-  minefield: 'Most Squares Covered', doublevision: 'Fewest Open Squares',
+  minefield: 'Most Squares Covered', doublevision: 'Fewest Open Squares', blitz: 'Lowest Scores',
 };
 // Every mode's tab button and How-to-Play list, by element id. Tab ids are
 // looked up with ?. since duel.html only carries hidden copies of the
@@ -2437,14 +2514,14 @@ const MODE_TAB_IDS = {
   ascension: 'spTabAscension', blight: 'spTabBlight', godbot: 'spTabGodbot', curse: 'spTabCurse',
   shrink: 'spTabShrink', mutation: 'spTabMutation', puzzle: 'spTabPuzzle',
   gauntlet: 'spTabGauntlet', gravity: 'spTabGravity', chain: 'spTabChain',
-  minefield: 'spTabMinefield', doublevision: 'spTabDoubleVision',
+  minefield: 'spTabMinefield', doublevision: 'spTabDoubleVision', blitz: 'spTabBlitz',
 };
 const MODE_RULES_IDS = {
   speedrun: 'spRulesSpeedrun', eogonim: 'spRulesEogonim', blindeogonim: 'spRulesBlindEogonim',
   ascension: 'spRulesAscension', blight: 'spRulesBlight', godbot: 'spRulesGodbot', curse: 'spRulesCurse',
   shrink: 'spRulesShrink', mutation: 'spRulesMutation', puzzle: 'spRulesPuzzle',
   gauntlet: 'spRulesGauntlet', gravity: 'spRulesGravity', chain: 'spRulesChain',
-  minefield: 'spRulesMinefield', doublevision: 'spRulesDoubleVision',
+  minefield: 'spRulesMinefield', doublevision: 'spRulesDoubleVision', blitz: 'spRulesBlitz',
 };
 
 function updateModeUI() {
@@ -2466,7 +2543,7 @@ function updateModeUI() {
   document.getElementById('spCursePanel').style.display = mode === 'curse' ? '' : 'none';
   document.getElementById('spPuzzleHand').style.display = (mode === 'puzzle' || mode === 'gauntlet') ? '' : 'none';
   document.getElementById('spTimer').textContent =
-    (mode === 'eogonim' || mode === 'blindeogonim' || mode === 'blight' || mode === 'gravity' || mode === 'chain') ? 'Captured: 0'
+    (mode === 'eogonim' || mode === 'blindeogonim' || mode === 'blight' || mode === 'gravity' || mode === 'chain' || mode === 'blitz') ? 'Captured: 0'
     : mode === 'gauntlet' ? `Round 1 - ${formatTime(gauntletRoundMs(1))}`
     : mode === 'minefield' ? 'Covered: 0'
     : mode === 'doublevision' ? `Open squares: ${2 * BOARD_SIZE * BOARD_SIZE}`
@@ -2675,7 +2752,7 @@ function render() {
     if (tab) tab.disabled = state.running;
   }
 
-  if (state.mode === 'eogonim' || state.mode === 'blindeogonim' || state.mode === 'gravity' || state.mode === 'chain') {
+  if (state.mode === 'eogonim' || state.mode === 'blindeogonim' || state.mode === 'gravity' || state.mode === 'chain' || state.mode === 'blitz') {
     document.getElementById('spTimer').textContent = `Captured: ${state.totalCaptured}`;
   } else if (state.mode === 'ascension') {
     document.getElementById('spTimer').textContent = `Round ${state.round} - ${state.totalCaptured}/${ascensionThreshold(state.round)}`;
@@ -2735,7 +2812,9 @@ function render() {
                               ? `${MINEFIELD_MINES} mines are hidden on the board. Every square you cover shows how many mines touch it - cover a mine and your run is over. Cover as many safe squares as you can.`
                               : state.mode === 'doublevision'
                                 ? 'Two boards, with new blocked squares on each for every piece. Every piece goes in the same spot on both boards, so it has to fit on both. Leave as few open squares as you can.'
-                                : "You'll get one random piece at a time - place it anywhere it fits.";
+                                : state.mode === 'blitz'
+                                  ? `Eogonim on a clock: you get ${BLITZ_PIECE_MS / 1000} seconds per piece. Too slow and it drops into a random spot for you. Keep your captured territory as low as possible.`
+                                  : "You'll get one random piece at a time - place it anywhere it fits.";
   } else if (state.mode === 'gauntlet' && state.finished) {
     const cleared = state.gauntletRound - 1;
     banner.textContent = `Time's up! Survived ${cleared} round${cleared === 1 ? '' : 's'}`;
@@ -2765,6 +2844,17 @@ function render() {
   } else if (state.mode === 'doublevision' && state.selected) {
     banner.textContent = 'Go!';
     pieceInfo.textContent = `Placing ${state.selected.shapeName} on both boards at once - point at either one. Press Q/E / scroll to rotate.`;
+  } else if (state.mode === 'blitz' && state.finished) {
+    banner.textContent = `Run over. Captured ${state.totalCaptured} square${state.totalCaptured === 1 ? '' : 's'}`;
+    pieceInfo.textContent = state.blitzAutoPlaced > 0
+      ? `The clock placed ${state.blitzAutoPlaced} piece${state.blitzAutoPlaced === 1 ? '' : 's'} for you. Click Restart to try for a lower score.`
+      : 'You beat the clock on every piece. Click Restart to try for a lower score.';
+  } else if (state.mode === 'blitz' && state.selected) {
+    // The banner itself is the countdown, updated every tick by blitzTick().
+    banner.textContent = `${blitzSecondsLeft().toFixed(1)}s`;
+    pieceInfo.textContent = state.blitzLastWasAuto
+      ? `Too slow - the last piece was placed for you! Placing ${state.selected.shapeName}. Press Q/E / scroll to rotate.`
+      : `Placing ${state.selected.shapeName}. Press Q/E / scroll to rotate.`;
   } else if ((state.mode === 'gravity' || state.mode === 'chain') && state.finished) {
     banner.textContent = `Run over. Captured ${state.totalCaptured} square${state.totalCaptured === 1 ? '' : 's'}`;
     pieceInfo.textContent = 'Click Restart to try for a lower score.';

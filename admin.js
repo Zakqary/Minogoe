@@ -118,11 +118,11 @@ function formatTimeMs(ms) {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 
-const RECORD_MODE_LABELS = { speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim', ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle' };
+const RECORD_MODE_LABELS = { speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim', ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink', mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain' };
 
 function formatRecordValue(mode, value) {
   if (mode === 'speedrun' || mode === 'puzzle') return formatTimeMs(value);
-  if (mode === 'ascension') return `${value} round${value === 1 ? '' : 's'}`;
+  if (mode === 'ascension' || mode === 'gauntlet') return `${value} round${value === 1 ? '' : 's'}`;
   if (mode === 'godbot') return `${value > 0 ? '+' : ''}${value}`;
   if (mode === 'curse') return `${value} open`;
   if (mode === 'shrink') return `${value} lost`;

@@ -33,10 +33,20 @@
 //     would in a real match: an empty pocket bordering a dead square never
 //     counts as your captured territory, even if it's also bordered by
 //     your own pieces. See computeBlightRegions()/spawnDeadCell().
+//   - Gauntlet: a survival mode built on Puzzle's "generate a hole that
+//     exactly fits your hand" engine - each round deals a small hand and one
+//     connected hole, with a countdown. Fill it in time to advance; every
+//     round adds pieces and takes time away. Score is rounds cleared.
+//   - Gravity: Eogonim's scoring, but pieces drop - you pick a column and
+//     orientation, and the piece falls until it lands on the floor or
+//     another piece (see gravityDropRow()).
+//   - Chain: Eogonim's scoring, but every piece after the first has to
+//     share an edge with the piece placed immediately before it (see
+//     chainTouchesLast()).
 // Board size varies by mode (Speedrun: 9x9, everything else: 10x10) - see
 // BOARD_SIZES and setMode() below - so this is reassigned rather than a const.
 let BOARD_SIZE = 9;
-const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12 };
+const BOARD_SIZES = { speedrun: 9, eogonim: 10, blindeogonim: 10, ascension: 10, blight: 10, godbot: 12, curse: 10, shrink: 10, mutation: 12, puzzle: 12, gauntlet: 10, gravity: 10, chain: 10 };
 const CELL_PX = 52;
 
 // ---------- Seeded RNG (Duel mode only) ----------
@@ -315,6 +325,14 @@ const state = {
   // per-round network round-trip.
   duelMode: false,
   puzzlePrecomputed: null,
+  // Gauntlet-only - which round is in progress, and the wall-clock time
+  // (Date.now() ms) that round's countdown hits zero. The hand/hole itself
+  // reuses Puzzle's puzzleHand/puzzlePieceShapes/voidMask fields.
+  gauntletRound: 1,
+  gauntletDeadline: null,
+  // Chain-only - cell indices of the most recently placed piece, which the
+  // next placement has to touch. null before the first placement.
+  chainLastCells: null,
 };
 
 // Used both for a brand new run (startRun()) AND between Ascension rounds
@@ -362,6 +380,9 @@ function resetBoardState() {
   state.puzzleHand = [];
   state.puzzlePieceShapes = new Map();
   state.puzzleRound = 1;
+  state.gauntletRound = 1;
+  state.gauntletDeadline = null;
+  state.chainLastCells = null;
 }
 
 // ---------- Placement legality ----------
@@ -398,6 +419,10 @@ function placementConflictReason(shapeName, orientationIndex, r0, c0, board) {
 }
 
 function hasAnyLegalMove(shapeName, board) {
+  // Gravity and Chain each restrict placement beyond plain "the squares are
+  // empty", so they need their own exhaustive checks.
+  if (state.mode === 'gravity') return gravityHasAnyLegalMove(shapeName, board);
+  if (state.mode === 'chain') return chainHasAnyLegalMove(shapeName, board);
   for (const orientation of ORIENTATIONS[shapeName]) {
     const maxDr = Math.max(...orientation.map((p) => p[0]));
     const maxDc = Math.max(...orientation.map((p) => p[1]));
@@ -817,6 +842,93 @@ function countMutationOpenSquares(board) {
   return board.reduce((n, v) => n + (v === 0 ? 1 : 0), 0);
 }
 
+// ---------- Gravity mode ----------
+// The piece enters from above the board and falls straight down. Returns
+// the row the piece's top-left anchor comes to rest at when dropped in
+// column c0, or null if it can't land fully on the board (the column is
+// stacked too high, or the piece hangs off the left/right edge).
+function gravityDropRow(shapeName, orientationIndex, c0, board) {
+  const orientation = ORIENTATIONS[shapeName][orientationIndex];
+  const maxDr = Math.max(...orientation.map((p) => p[0]));
+  const maxDc = Math.max(...orientation.map((p) => p[1]));
+  if (c0 < 0 || c0 + maxDc >= BOARD_SIZE) return null;
+  const fitsAt = (r0) => {
+    for (const [dr, dc] of orientation) {
+      const r = r0 + dr;
+      if (r >= BOARD_SIZE) return false;
+      // Cells still above the board are always free.
+      if (r >= 0 && board[idx(r, c0 + dc)] !== 0) return false;
+    }
+    return true;
+  };
+  // Start fully above the board (always fits) and fall until blocked.
+  let r0 = -(maxDr + 1);
+  while (fitsAt(r0 + 1)) r0++;
+  return r0 >= 0 ? r0 : null;
+}
+
+function gravityHasAnyLegalMove(shapeName, board) {
+  for (let oi = 0; oi < ORIENTATIONS[shapeName].length; oi++) {
+    for (let c0 = 0; c0 < BOARD_SIZE; c0++) {
+      if (gravityDropRow(shapeName, oi, c0, board) !== null) return true;
+    }
+  }
+  return false;
+}
+
+function finishGravityRun() {
+  state.running = false;
+  state.finished = true;
+  state.failed = false;
+  render();
+  saveModeScoreIfBest('submit_gravity_score', state.totalCaptured);
+  if (onRoundFinished) onRoundFinished();
+}
+
+// ---------- Chain mode ----------
+// True if the placement shares an edge with the previously placed piece -
+// always true for the very first piece of a run.
+function chainTouchesLast(shapeName, orientationIndex, r0, c0) {
+  if (!state.chainLastCells) return true;
+  const last = new Set(state.chainLastCells);
+  for (const [dr, dc] of ORIENTATIONS[shapeName][orientationIndex]) {
+    const r = r0 + dr, c = c0 + dc;
+    for (const [nr, nc] of [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]]) {
+      if (nr < 0 || nr >= BOARD_SIZE || nc < 0 || nc >= BOARD_SIZE) continue;
+      if (last.has(idx(nr, nc))) return true;
+    }
+  }
+  return false;
+}
+
+function chainHasAnyLegalMove(shapeName, board) {
+  for (let oi = 0; oi < ORIENTATIONS[shapeName].length; oi++) {
+    for (let r0 = 0; r0 < BOARD_SIZE; r0++) {
+      for (let c0 = 0; c0 < BOARD_SIZE; c0++) {
+        if (isValidPlacement(shapeName, oi, r0, c0, board) && chainTouchesLast(shapeName, oi, r0, c0)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function finishChainRun() {
+  state.running = false;
+  state.finished = true;
+  state.failed = false;
+  render();
+  saveModeScoreIfBest('submit_chain_score', state.totalCaptured);
+  if (onRoundFinished) onRoundFinished();
+}
+
+// Every mode-specific rule layered on top of isValidPlacement()'s plain
+// "every square is empty and on the board" check.
+function placementRuleAllows(shapeName, orientationIndex, r0, c0) {
+  if (state.mode === 'gravity') return r0 === gravityDropRow(shapeName, orientationIndex, c0, state.board);
+  if (state.mode === 'chain') return chainTouchesLast(shapeName, orientationIndex, r0, c0);
+  return curseAllowsPlacement(shapeName, orientationIndex, r0, c0);
+}
+
 // ---------- Puzzle mode ----------
 // The board shape is generated by solving it FIRST, then hiding the
 // solution: every one of the 10 hand pieces (drawGodbotHand()'s same real-
@@ -925,9 +1037,9 @@ function gridToVoidMask(grid) {
 // somehow still fails, one final try with connectChance = 0 (no adjacency
 // requirement at all) is virtually guaranteed to succeed, just possibly as
 // a less visually "blobby" shape than usual.
-function generatePuzzleVoidMask(hand) {
+function generatePuzzleVoidMask(hand, connectChance = PUZZLE_CONNECT_CHANCE) {
   for (let attempt = 0; attempt < 30; attempt++) {
-    const grid = tryBuildPuzzleLayout(hand, PUZZLE_CONNECT_CHANCE);
+    const grid = tryBuildPuzzleLayout(hand, connectChance);
     if (grid) return gridToVoidMask(grid);
   }
   const fallback = tryBuildPuzzleLayout(hand, 0);
@@ -976,6 +1088,12 @@ function startRun() {
     startTimerTick();
   }
   state.running = true;
+  if (state.mode === 'gauntlet') {
+    startGauntletRound(1);
+    startTimerTick();
+    render();
+    return;
+  }
   if (state.mode === 'ascension') {
     showPieceChoice();
   } else if (state.mode === 'godbot') {
@@ -1029,6 +1147,8 @@ function spawnNextPiece() {
     else if (state.mode === 'curse') finishCurseRun(false);
     else if (state.mode === 'shrink') finishShrinkRun();
     else if (state.mode === 'mutation') finishMutationRun();
+    else if (state.mode === 'gravity') finishGravityRun();
+    else if (state.mode === 'chain') finishChainRun();
     else finishEogonimRun();
     return;
   }
@@ -1048,10 +1168,10 @@ function commitPlacement(r0, c0) {
   if (state.mode === 'godbot') { godbotCommitPlacement(r0, c0); return; }
   // Puzzle's hand-of-many-but-not-turn-based flow gets the same treatment,
   // for the same reason (see puzzleCommitPlacement()'s own comment).
-  if (state.mode === 'puzzle') { puzzleCommitPlacement(r0, c0); return; }
+  if (usesPuzzleHand()) { puzzleCommitPlacement(r0, c0); return; }
   const { shapeName, orientationIndex } = state.selected;
   if (!isValidPlacement(shapeName, orientationIndex, r0, c0, state.board)) return;
-  if (!curseAllowsPlacement(shapeName, orientationIndex, r0, c0)) return;
+  if (!placementRuleAllows(shapeName, orientationIndex, r0, c0)) return;
 
   const id = state.nextPieceId++;
   const cells = [];
@@ -1062,6 +1182,7 @@ function commitPlacement(r0, c0) {
     cells.push(cell);
   }
   state.pieceCells.set(id, cells);
+  if (state.mode === 'chain') state.chainLastCells = cells;
 
   state.selected = null;
   state.hover = null;
@@ -1132,6 +1253,10 @@ function commitPlacement(r0, c0) {
       finishShrinkRun();
     } else if (state.mode === 'mutation') {
       finishMutationRun();
+    } else if (state.mode === 'gravity') {
+      finishGravityRun();
+    } else if (state.mode === 'chain') {
+      finishChainRun();
     } else {
       // A completely full board is just a special case of "nothing fits
       // anywhere" for ascension too - same round-end evaluation either way.
@@ -1815,8 +1940,15 @@ function precomputeAllPuzzleRounds() {
 // fit anywhere among the cells you have left would be stuck attached to
 // your cursor forever, since placing it is otherwise the only way to stop
 // holding it.
+// Puzzle and Gauntlet share the same "whole hand dealt at once, placements
+// can be picked back up" mechanics - every puzzleHand/puzzlePieceShapes
+// helper below applies to both.
+function usesPuzzleHand() {
+  return state.mode === 'puzzle' || state.mode === 'gauntlet';
+}
+
 function selectPuzzleHandPiece(shapeName) {
-  if (state.mode !== 'puzzle' || !state.running) return;
+  if (!usesPuzzleHand() || !state.running) return;
   if (state.selected && state.selected.shapeName === shapeName) {
     state.selected = null;
     state.hover = null;
@@ -1854,7 +1986,8 @@ function puzzleCommitPlacement(r0, c0) {
   state.hover = null;
 
   if (isBoardComplete()) {
-    if (state.puzzleRound < 3) startPuzzleRound(state.puzzleRound + 1);
+    if (state.mode === 'gauntlet') startGauntletRound(state.gauntletRound + 1);
+    else if (state.puzzleRound < 3) startPuzzleRound(state.puzzleRound + 1);
     else finishPuzzleRun();
     return;
   }
@@ -1892,7 +2025,7 @@ function removePuzzlePiece(pieceId) {
 // simply doesn't fit would surprise-pick-up whatever was underneath it
 // instead of just failing quietly like every other mode's invalid click.
 function tryPuzzlePickup(row, col) {
-  if (state.mode !== 'puzzle' || !state.running) return false;
+  if (!usesPuzzleHand() || !state.running) return false;
   if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return false;
   const cellIdx = idx(row, col);
   if (state.board[cellIdx] !== 1) return false;
@@ -1909,6 +2042,58 @@ function finishPuzzleRun() {
   render();
   savePuzzleTimeIfBest(state.finalTimeMs);
   if (onRoundFinished) onRoundFinished();
+}
+
+// ---------- Gauntlet run flow ----------
+// Round 1 deals 2 pieces, and every 2 rounds adds one more (capped at 10, a
+// full Puzzle-sized hand). Time per piece starts at 9s and drops 0.4s every
+// round down to a 1.5s floor, so once the piece count caps out at round 17
+// the clock keeps squeezing until nobody can keep up.
+const GAUNTLET_MAX_PIECES = 10;
+function gauntletPieceCount(round) {
+  return Math.min(2 + Math.floor((round - 1) / 2), GAUNTLET_MAX_PIECES);
+}
+function gauntletRoundMs(round) {
+  const perPieceSec = Math.max(1.5, 9 - 0.4 * (round - 1));
+  return Math.round(gauntletPieceCount(round) * perPieceSec * 1000);
+}
+
+// Fresh hand + hole for the given round, and a fresh countdown. The hole
+// is always one connected blob (connectChance 1), unlike Puzzle's
+// sometimes-split boards - one hole is the whole point here.
+function startGauntletRound(round) {
+  state.gauntletRound = round;
+  state.board = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
+  state.pieceIdAt = new Int32Array(BOARD_SIZE * BOARD_SIZE);
+  state.pieceCells = new Map();
+  state.puzzlePieceShapes = new Map();
+  const hand = [];
+  for (let i = 0; i < gauntletPieceCount(round); i++) hand.push(drawWeightedPiece());
+  state.puzzleHand = hand;
+  state.voidMask = generatePuzzleVoidMask(hand, 1);
+  state.gauntletDeadline = Date.now() + gauntletRoundMs(round);
+  state.selected = null;
+  state.hover = null;
+  render();
+}
+
+// Called by the timer tick once the countdown hits zero. Score is rounds
+// fully cleared - the round the clock ran out on doesn't count.
+function finishGauntletRun() {
+  state.running = false;
+  state.finished = true;
+  state.failed = false;
+  state.selected = null;
+  state.hover = null;
+  stopTimerTick();
+  render();
+  saveModeScoreIfBest('submit_gauntlet_score', state.gauntletRound - 1);
+  if (onRoundFinished) onRoundFinished();
+}
+
+function gauntletTimerText() {
+  const remaining = Math.max(0, (state.gauntletDeadline ?? Date.now()) - Date.now());
+  return `Round ${state.gauntletRound} - ${formatTime(remaining)}`;
 }
 
 // ---------- Rotation / hover ----------
@@ -1948,11 +2133,20 @@ function recomputeHover() {
   const orientation = ORIENTATIONS[shapeName][orientationIndex];
   const h = Math.max(...orientation.map((p) => p[0])) + 1;
   const w = Math.max(...orientation.map((p) => p[1])) + 1;
+  if (state.mode === 'gravity') {
+    // Only the column matters - the piece is centered on the pointer's
+    // column (clamped so it never hangs off the side) and shown where it
+    // would land. A column stacked too high previews in gray at the top.
+    const c0 = Math.max(0, Math.min(BOARD_SIZE - w, state.mouseRC.col - Math.floor(w / 2)));
+    const r0 = gravityDropRow(shapeName, orientationIndex, c0, state.board);
+    state.hover = r0 === null ? { r0: 0, c0, valid: false } : { r0, c0, valid: true };
+    return;
+  }
   const r0 = state.mouseRC.row - Math.floor(h / 2);
   const c0 = state.mouseRC.col - Math.floor(w / 2);
   state.hover = {
     r0, c0,
-    valid: isValidPlacement(shapeName, orientationIndex, r0, c0, state.board) && curseAllowsPlacement(shapeName, orientationIndex, r0, c0),
+    valid: isValidPlacement(shapeName, orientationIndex, r0, c0, state.board) && placementRuleAllows(shapeName, orientationIndex, r0, c0),
   };
 }
 
@@ -1967,6 +2161,11 @@ function formatTime(ms) {
 function startTimerTick() {
   stopTimerTick();
   timerInterval = setInterval(() => {
+    if (state.mode === 'gauntlet') {
+      if (state.running && Date.now() >= state.gauntletDeadline) { finishGauntletRun(); return; }
+      document.getElementById('spTimer').textContent = gauntletTimerText();
+      return;
+    }
     const elapsed = formatTime(Date.now() - state.startTime);
     // Puzzle also shows which of the 3 boards is currently in progress -
     // every other user of this ticking timer (Speedrun) just shows the
@@ -2026,49 +2225,51 @@ function setMode(mode) {
 const MODE_TITLES = {
   speedrun: 'Speedrun', eogonim: 'Eogonim', blindeogonim: 'Blind Eogonim',
   ascension: 'Ascension', blight: 'Blight', godbot: 'GodBot', curse: 'Curse', shrink: 'Shrink',
-  mutation: 'Mutation', puzzle: 'Puzzle',
+  mutation: 'Mutation', puzzle: 'Puzzle', gauntlet: 'Gauntlet', gravity: 'Gravity', chain: 'Chain',
 };
 const LEADERBOARD_TITLES = {
   speedrun: 'Top Times', eogonim: 'Lowest Scores', blindeogonim: 'Lowest Scores',
   ascension: 'Deepest Runs', blight: 'Highest Scores', godbot: 'Best Differential', curse: 'Fewest Open Squares',
   shrink: 'Lowest Losses', mutation: 'Fewest Open Squares', puzzle: 'Top Times',
+  gauntlet: 'Most Rounds Survived', gravity: 'Lowest Scores', chain: 'Lowest Scores',
+};
+// Every mode's tab button and How-to-Play list, by element id. Tab ids are
+// looked up with ?. since duel.html only carries hidden copies of the
+// original 10.
+const MODE_TAB_IDS = {
+  speedrun: 'spTabSpeedrun', eogonim: 'spTabEogonim', blindeogonim: 'spTabBlindEogonim',
+  ascension: 'spTabAscension', blight: 'spTabBlight', godbot: 'spTabGodbot', curse: 'spTabCurse',
+  shrink: 'spTabShrink', mutation: 'spTabMutation', puzzle: 'spTabPuzzle',
+  gauntlet: 'spTabGauntlet', gravity: 'spTabGravity', chain: 'spTabChain',
+};
+const MODE_RULES_IDS = {
+  speedrun: 'spRulesSpeedrun', eogonim: 'spRulesEogonim', blindeogonim: 'spRulesBlindEogonim',
+  ascension: 'spRulesAscension', blight: 'spRulesBlight', godbot: 'spRulesGodbot', curse: 'spRulesCurse',
+  shrink: 'spRulesShrink', mutation: 'spRulesMutation', puzzle: 'spRulesPuzzle',
+  gauntlet: 'spRulesGauntlet', gravity: 'spRulesGravity', chain: 'spRulesChain',
 };
 
 function updateModeUI() {
   const mode = state.mode;
-  document.getElementById('spTabSpeedrun').classList.toggle('active', mode === 'speedrun');
-  document.getElementById('spTabEogonim').classList.toggle('active', mode === 'eogonim');
-  document.getElementById('spTabBlindEogonim').classList.toggle('active', mode === 'blindeogonim');
-  document.getElementById('spTabAscension').classList.toggle('active', mode === 'ascension');
-  document.getElementById('spTabBlight').classList.toggle('active', mode === 'blight');
-  document.getElementById('spTabGodbot').classList.toggle('active', mode === 'godbot');
-  document.getElementById('spTabCurse').classList.toggle('active', mode === 'curse');
-  document.getElementById('spTabShrink').classList.toggle('active', mode === 'shrink');
-  document.getElementById('spTabMutation').classList.toggle('active', mode === 'mutation');
-  document.getElementById('spTabPuzzle').classList.toggle('active', mode === 'puzzle');
+  for (const [m, id] of Object.entries(MODE_TAB_IDS)) document.getElementById(id)?.classList.toggle('active', mode === m);
+  for (const [m, id] of Object.entries(MODE_RULES_IDS)) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = mode === m ? '' : 'none';
+  }
   document.getElementById('spModeTitle').textContent = MODE_TITLES[mode];
   document.getElementById('spModeCredit').style.display = mode === 'eogonim' ? '' : 'none';
   document.getElementById('spUpcomingLabel').style.display = mode === 'speedrun' ? '' : 'none';
   document.getElementById('spUpcomingPieces').style.display = mode === 'speedrun' ? '' : 'none';
-  document.getElementById('spRulesSpeedrun').style.display = mode === 'speedrun' ? '' : 'none';
-  document.getElementById('spRulesEogonim').style.display = mode === 'eogonim' ? '' : 'none';
-  document.getElementById('spRulesBlindEogonim').style.display = mode === 'blindeogonim' ? '' : 'none';
-  document.getElementById('spRulesAscension').style.display = mode === 'ascension' ? '' : 'none';
-  document.getElementById('spRulesBlight').style.display = mode === 'blight' ? '' : 'none';
-  document.getElementById('spRulesGodbot').style.display = mode === 'godbot' ? '' : 'none';
-  document.getElementById('spRulesCurse').style.display = mode === 'curse' ? '' : 'none';
-  document.getElementById('spRulesShrink').style.display = mode === 'shrink' ? '' : 'none';
-  document.getElementById('spRulesMutation').style.display = mode === 'mutation' ? '' : 'none';
-  document.getElementById('spRulesPuzzle').style.display = mode === 'puzzle' ? '' : 'none';
   document.getElementById('spLeaderboardTitle').textContent = LEADERBOARD_TITLES[mode];
   document.getElementById('spSaveStatus').textContent = '';
   document.getElementById('spPieceChoices').style.display = 'none';
   document.getElementById('spGodbotHand').style.display = mode === 'godbot' ? '' : 'none';
   document.getElementById('spGodbotPowerups').style.display = mode === 'godbot' ? '' : 'none';
   document.getElementById('spCursePanel').style.display = mode === 'curse' ? '' : 'none';
-  document.getElementById('spPuzzleHand').style.display = mode === 'puzzle' ? '' : 'none';
+  document.getElementById('spPuzzleHand').style.display = (mode === 'puzzle' || mode === 'gauntlet') ? '' : 'none';
   document.getElementById('spTimer').textContent =
-    (mode === 'eogonim' || mode === 'blindeogonim' || mode === 'blight') ? 'Captured: 0'
+    (mode === 'eogonim' || mode === 'blindeogonim' || mode === 'blight' || mode === 'gravity' || mode === 'chain') ? 'Captured: 0'
+    : mode === 'gauntlet' ? `Round 1 - ${formatTime(gauntletRoundMs(1))}`
     : mode === 'ascension' ? `Round 1 - 0/${ascensionThreshold(1)}`
     : mode === 'godbot' ? 'You: 0 - Bot: 0'
     : mode === 'curse' ? 'Open squares: 0'
@@ -2151,6 +2352,16 @@ function drawBoard() {
     ctx.beginPath(); ctx.moveTo(0, i * CELL_PX); ctx.lineTo(canvas.width, i * CELL_PX); ctx.stroke();
   }
 
+  // Chain only - outline the piece the next placement has to touch.
+  if (state.mode === 'chain' && state.chainLastCells && state.running) {
+    ctx.strokeStyle = '#f2c14e';
+    ctx.lineWidth = 3;
+    for (const cellIdx of state.chainLastCells) {
+      const r = Math.floor(cellIdx / BOARD_SIZE), c = cellIdx % BOARD_SIZE;
+      ctx.strokeRect(c * CELL_PX + 2.5, r * CELL_PX + 2.5, CELL_PX - 5, CELL_PX - 5);
+    }
+  }
+
   // Curse's "invisible while placing" curse skips the hover ghost-preview
   // entirely for that one placement - the whole point is placing blind.
   const skipPreview = state.mode === 'curse' && state.curseActive === 'invisible';
@@ -2203,18 +2414,12 @@ function render() {
   const startBtn = document.getElementById('spStartBtn');
   startBtn.textContent = (state.running || state.finished) ? 'Restart' : 'Start';
 
-  document.getElementById('spTabSpeedrun').disabled = state.running;
-  document.getElementById('spTabEogonim').disabled = state.running;
-  document.getElementById('spTabBlindEogonim').disabled = state.running;
-  document.getElementById('spTabAscension').disabled = state.running;
-  document.getElementById('spTabBlight').disabled = state.running;
-  document.getElementById('spTabGodbot').disabled = state.running;
-  document.getElementById('spTabCurse').disabled = state.running;
-  document.getElementById('spTabShrink').disabled = state.running;
-  document.getElementById('spTabMutation').disabled = state.running;
-  document.getElementById('spTabPuzzle').disabled = state.running;
+  for (const id of Object.values(MODE_TAB_IDS)) {
+    const tab = document.getElementById(id);
+    if (tab) tab.disabled = state.running;
+  }
 
-  if (state.mode === 'eogonim' || state.mode === 'blindeogonim') {
+  if (state.mode === 'eogonim' || state.mode === 'blindeogonim' || state.mode === 'gravity' || state.mode === 'chain') {
     document.getElementById('spTimer').textContent = `Captured: ${state.totalCaptured}`;
   } else if (state.mode === 'ascension') {
     document.getElementById('spTimer').textContent = `Round ${state.round} - ${state.totalCaptured}/${ascensionThreshold(state.round)}`;
@@ -2233,6 +2438,11 @@ function render() {
   } else if (state.mode === 'mutation') {
     const openCount = state.running || state.finished ? countMutationOpenSquares(state.board) : BOARD_SIZE * BOARD_SIZE;
     document.getElementById('spTimer').textContent = `Open squares: ${openCount}`;
+  } else if (state.mode === 'gauntlet') {
+    const cleared = state.gauntletRound - 1;
+    document.getElementById('spTimer').textContent = state.running ? gauntletTimerText()
+      : state.finished ? `Survived: ${cleared} round${cleared === 1 ? '' : 's'}`
+      : `Round 1 - ${formatTime(gauntletRoundMs(1))}`;
   }
 
   if (!state.running && !state.finished) {
@@ -2255,7 +2465,33 @@ function render() {
                     ? "One random piece at a time, no preview, nothing ever disappears - but pieces range from a 3-block tromino up to a full 7-block heptomino, with bigger pieces showing up far more often than small ones. Pack the 12x12 board as tight as you can; a perfect 0 is possible, but only if the right piece shows up at the right time."
                     : state.mode === 'puzzle'
                       ? "You'll get a random 10-piece hand and a custom board built to fit it exactly - solve 3 boards as fast as you can. Placements aren't final: click a piece you've already placed to send it back to your hand and try a different spot."
-                      : "You'll get one random piece at a time - place it anywhere it fits.";
+                      : state.mode === 'gauntlet'
+                        ? "Each round deals a few pieces and a hole they exactly fill. Fill it before the clock runs out. Every round adds pieces and takes away time - how many can you survive?"
+                        : state.mode === 'gravity'
+                          ? "Pieces drop from the top and fall until they land. Pick a column and an orientation - keep your captured territory as low as possible."
+                          : state.mode === 'chain'
+                            ? "Every piece has to touch the one you placed right before it. Keep your captured territory as low as possible."
+                            : "You'll get one random piece at a time - place it anywhere it fits.";
+  } else if (state.mode === 'gauntlet' && state.finished) {
+    const cleared = state.gauntletRound - 1;
+    banner.textContent = `Time's up! Survived ${cleared} round${cleared === 1 ? '' : 's'}`;
+    pieceInfo.textContent = 'Click Restart to try to go deeper.';
+  } else if (state.mode === 'gauntlet') {
+    banner.textContent = `Round ${state.gauntletRound} - fill the hole!`;
+    pieceInfo.textContent = state.selected
+      ? `Placing ${state.selected.shapeName}. Click the board to place, or press Q/E / scroll to rotate. Click a placed piece to take it back.`
+      : 'Pick a piece from your hand below, or click a placed piece to take it back.';
+  } else if ((state.mode === 'gravity' || state.mode === 'chain') && state.finished) {
+    banner.textContent = `Run over. Captured ${state.totalCaptured} square${state.totalCaptured === 1 ? '' : 's'}`;
+    pieceInfo.textContent = 'Click Restart to try for a lower score.';
+  } else if (state.mode === 'gravity' && state.selected) {
+    banner.textContent = 'Go!';
+    pieceInfo.textContent = `Dropping ${state.selected.shapeName}. Point at a column and click to drop it, or press Q/E / scroll to rotate.`;
+  } else if (state.mode === 'chain' && state.selected) {
+    banner.textContent = 'Go!';
+    pieceInfo.textContent = state.chainLastCells
+      ? `Placing ${state.selected.shapeName}. It has to touch the outlined piece. Press Q/E / scroll to rotate.`
+      : `Placing ${state.selected.shapeName}. Your first piece can go anywhere. Press Q/E / scroll to rotate.`;
   } else if (state.mode === 'godbot' && state.finished) {
     const diff = state.godbotScore1 - state.godbotScore2;
     banner.textContent = `Run over. You ${state.godbotScore1} - Bot ${state.godbotScore2} (${diff > 0 ? '+' : ''}${diff})`;
@@ -2414,7 +2650,7 @@ function renderGodbotHand() {
 // clickable while the run is going, since Puzzle has no turns at all.
 function renderPuzzleHand() {
   const container = document.getElementById('spPuzzleHand');
-  if (state.mode !== 'puzzle') { container.innerHTML = ''; return; }
+  if (!usesPuzzleHand()) { container.innerHTML = ''; return; }
   container.innerHTML = '';
   if (!state.running) return;
   state.puzzleHand.forEach((shapeName) => {
@@ -2487,7 +2723,7 @@ canvas.addEventListener('click', () => {
   // when nothing is currently selected. Holding a piece always means "try
   // to place it here" instead - see tryPuzzlePickup()'s own comment for
   // why. A no-op for every other mode either way.
-  if (state.mode === 'puzzle' && !state.selected && state.mouseRC && tryPuzzlePickup(state.mouseRC.row, state.mouseRC.col)) return;
+  if (usesPuzzleHand() && !state.selected && state.mouseRC && tryPuzzlePickup(state.mouseRC.row, state.mouseRC.col)) return;
   if (!state.selected || !state.hover) return;
   if (state.hover.valid) {
     commitPlacement(state.hover.r0, state.hover.c0);
@@ -2518,7 +2754,7 @@ canvas.addEventListener('touchstart', (e) => {
   // into the hand, but ONLY when nothing is currently selected - holding a
   // piece always means "try to place it here" instead (see
   // tryPuzzlePickup()'s own comment).
-  if (state.mode === 'puzzle' && !state.selected && wasSameCell && tryPuzzlePickup(cell.row, cell.col)) {
+  if (usesPuzzleHand() && !state.selected && wasSameCell && tryPuzzlePickup(cell.row, cell.col)) {
     state.lastTapCell = null;
     return;
   }
@@ -2570,7 +2806,7 @@ document.addEventListener('keydown', (e) => {
   // placement) selectPuzzleHandPiece() already does when you click the
   // already-selected hand piece a second time, just bound to a key too so
   // it doesn't require re-locating the exact same hand tile.
-  else if (e.key === 'Escape' && state.mode === 'puzzle' && state.selected) {
+  else if (e.key === 'Escape' && usesPuzzleHand() && state.selected) {
     state.selected = null;
     state.hover = null;
     render();
@@ -2580,16 +2816,7 @@ document.addEventListener('keydown', (e) => {
 document.getElementById('mobileRotateBtn').addEventListener('click', () => rotateSelected());
 document.getElementById('mobileRotateCcwBtn').addEventListener('click', () => rotateSelected(true));
 document.getElementById('spStartBtn').addEventListener('click', startRun);
-document.getElementById('spTabSpeedrun').addEventListener('click', () => setMode('speedrun'));
-document.getElementById('spTabEogonim').addEventListener('click', () => setMode('eogonim'));
-document.getElementById('spTabBlindEogonim').addEventListener('click', () => setMode('blindeogonim'));
-document.getElementById('spTabAscension').addEventListener('click', () => setMode('ascension'));
-document.getElementById('spTabBlight').addEventListener('click', () => setMode('blight'));
-document.getElementById('spTabGodbot').addEventListener('click', () => setMode('godbot'));
-document.getElementById('spTabCurse').addEventListener('click', () => setMode('curse'));
-document.getElementById('spTabShrink').addEventListener('click', () => setMode('shrink'));
-document.getElementById('spTabMutation').addEventListener('click', () => setMode('mutation'));
-document.getElementById('spTabPuzzle').addEventListener('click', () => setMode('puzzle'));
+for (const [m, id] of Object.entries(MODE_TAB_IDS)) document.getElementById(id)?.addEventListener('click', () => setMode(m));
 
 // Clicking the "How to Play" header collapses/expands the whole rules panel.
 document.querySelector('.rules-panel h3')?.addEventListener('click', () => {
@@ -2799,6 +3026,27 @@ async function saveMutationScoreIfBest(score) {
   refreshLeaderboard();
 }
 
+// Same server-decides-if-it's-better discipline as every save above, for
+// the newer modes whose RPCs all take a single p_score. Which direction
+// counts as "better" lives in each RPC.
+async function saveModeScoreIfBest(rpcName, score) {
+  const user = Auth.getUser();
+  if (!user) {
+    document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
+    return;
+  }
+  const { data: bestScore, error } = await supabaseClient.rpc(rpcName, { p_score: score });
+  if (error) {
+    document.getElementById('spSaveStatus').textContent = 'Could not save your score: ' + error.message;
+    return;
+  }
+  const isRounds = state.mode === 'gauntlet';
+  document.getElementById('spSaveStatus').textContent = bestScore === score
+    ? 'New personal best - saved!'
+    : `Saved. Your best is still ${bestScore}${isRounds ? ` round${bestScore === 1 ? '' : 's'}` : ''}.`;
+  refreshLeaderboard();
+}
+
 async function refreshLeaderboard() {
   const container = document.getElementById('spLeaderboard');
   const mode = state.mode;
@@ -2810,7 +3058,7 @@ async function refreshLeaderboard() {
   // squares/open squares) - ascension (rounds cleared), blight (captured
   // territory, maximized), and godbot (score differential, maximized) are
   // the ones where more is better.
-  const ascending = mode !== 'ascension' && mode !== 'blight' && mode !== 'godbot';
+  const ascending = mode !== 'ascension' && mode !== 'blight' && mode !== 'godbot' && mode !== 'gauntlet';
   const { data, error } = await supabaseClient
     .from('singleplayer_runs')
     .select(`${scoreColumn}, profiles(id, username, avatar_id, title_id)`)
@@ -2827,11 +3075,11 @@ async function refreshLeaderboard() {
 
   const formatScore = (row) => {
     if (isTimeMode) return formatTime(row.time_ms);
-    if (mode === 'ascension') return `${row.score} round${row.score === 1 ? '' : 's'}`;
+    if (mode === 'ascension' || mode === 'gauntlet') return `${row.score} round${row.score === 1 ? '' : 's'}`;
     if (mode === 'godbot') return `${row.score > 0 ? '+' : ''}${row.score}`;
     return row.score;
   };
-  const columnLabel = isTimeMode ? 'Time' : mode === 'ascension' ? 'Rounds' : 'Score';
+  const columnLabel = isTimeMode ? 'Time' : (mode === 'ascension' || mode === 'gauntlet') ? 'Rounds' : 'Score';
 
   // Standard competition ("1224") ranking: two runs with the identical
   // time/score share the same rank number, and the rank after a tie skips

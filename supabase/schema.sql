@@ -5061,7 +5061,7 @@ $$;
 -- wider version. See Phase 49's own comment above for the full story of
 -- how that landmine pattern actually broke a re-run in practice; the
 -- constraint is correctly left owned by whichever phase touches it LAST
--- (Phase 60 today) - do not add a narrower version of either constraint
+-- (Phase 66 today) - do not add a narrower version of either constraint
 -- here again.
 
 -- Reuses the existing "score" column exactly like every mode after Speedrun
@@ -5105,32 +5105,13 @@ $$;
 
 -- ---------- Phase 60: singleplayer "Puzzle" mode ----------
 
--- Same explicit drop-then-add pattern as every earlier mode phase (see
--- Phase 42's comment for why nothing earlier should ever be edited in place
--- to re-add a narrower version instead of just adding a new phase) - and,
--- per Phase 59's own comment just above, THIS phase is the one that
--- actually owns both constraints now; neither should be touched again by
--- any earlier phase in this file.
-alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_check;
-alter table public.singleplayer_runs add constraint singleplayer_runs_mode_check check (mode in ('speedrun', 'eogonim', 'blindeogonim', 'ascension', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle'));
-
--- Puzzle reuses the existing "time_ms" column instead of "score" - it's
--- the second (after Speedrun) time-based mode, a total elapsed time across
--- 3 boards, lower is better, same shape/direction as Speedrun's own.
-alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_fields_check;
-alter table public.singleplayer_runs add constraint singleplayer_runs_mode_fields_check
-  check (
-    (mode = 'speedrun' and time_ms is not null and score is null)
-    or (mode = 'eogonim' and score is not null and time_ms is null)
-    or (mode = 'blindeogonim' and score is not null and time_ms is null)
-    or (mode = 'ascension' and score is not null and time_ms is null)
-    or (mode = 'blight' and score is not null and time_ms is null)
-    or (mode = 'godbot' and score is not null and time_ms is null)
-    or (mode = 'curse' and score is not null and time_ms is null)
-    or (mode = 'shrink' and score is not null and time_ms is null)
-    or (mode = 'mutation' and score is not null and time_ms is null)
-    or (mode = 'puzzle' and time_ms is not null and score is null)
-  );
+-- Phase 66 below widens singleplayer_runs_mode_check/_mode_fields_check
+-- again (gauntlet/gravity/chain) and now owns both - this phase's own
+-- narrower add-constraint statements were removed for the same re-run
+-- reason Phase 59 gives above. Puzzle itself reuses the existing "time_ms"
+-- column instead of "score" (a total elapsed time across 3 boards, lower is
+-- better, same shape/direction as Speedrun's own) - see Phase 66 for its
+-- fields-check line.
 
 -- Same discipline as submit_singleplayer_time() - lower is better, same
 -- shape, just no upper bound assumed (a full 3-board time has no natural
@@ -5907,4 +5888,173 @@ as $$
   group by p.id, p.username, p.avatar_id, p.title_id
   order by total_coin_chance desc
   limit 10;
+$$;
+
+-- ---------- Phase 66: singleplayer "Gauntlet", "Gravity" and "Chain" modes ----------
+
+-- Owns both singleplayer_runs constraints now (see Phase 60's note) - do
+-- not add a narrower version of either in any earlier phase.
+alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_check;
+alter table public.singleplayer_runs add constraint singleplayer_runs_mode_check check (mode in ('speedrun', 'eogonim', 'blindeogonim', 'ascension', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gauntlet', 'gravity', 'chain'));
+
+-- All three new modes use the "score" column: Gauntlet's is rounds
+-- survived (higher is better), Gravity's and Chain's are Eogonim-style
+-- captured territory on a 10x10 board (lower is better).
+alter table public.singleplayer_runs drop constraint if exists singleplayer_runs_mode_fields_check;
+alter table public.singleplayer_runs add constraint singleplayer_runs_mode_fields_check
+  check (
+    (mode = 'speedrun' and time_ms is not null and score is null)
+    or (mode = 'eogonim' and score is not null and time_ms is null)
+    or (mode = 'blindeogonim' and score is not null and time_ms is null)
+    or (mode = 'ascension' and score is not null and time_ms is null)
+    or (mode = 'blight' and score is not null and time_ms is null)
+    or (mode = 'godbot' and score is not null and time_ms is null)
+    or (mode = 'curse' and score is not null and time_ms is null)
+    or (mode = 'shrink' and score is not null and time_ms is null)
+    or (mode = 'mutation' and score is not null and time_ms is null)
+    or (mode = 'puzzle' and time_ms is not null and score is null)
+    or (mode = 'gauntlet' and score is not null and time_ms is null)
+    or (mode = 'gravity' and score is not null and time_ms is null)
+    or (mode = 'chain' and score is not null and time_ms is null)
+  );
+
+-- Same discipline as submit_ascension_score() - higher is better. The
+-- 1000 upper bound is just a sanity cap; the clock gets impossibly tight
+-- long before that.
+create or replace function public.submit_gauntlet_score(p_score integer)
+returns integer
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  existing_score integer;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_score is null or p_score < 0 or p_score > 1000 then
+    raise exception 'Invalid score';
+  end if;
+
+  select score into existing_score from public.singleplayer_runs where user_id = uid and mode = 'gauntlet' for update;
+
+  if existing_score is null then
+    insert into public.singleplayer_runs (user_id, mode, score) values (uid, 'gauntlet', p_score);
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'gauntlet', p_score);
+    return p_score;
+  elsif p_score > existing_score then
+    update public.singleplayer_runs set score = p_score, completed_at = now() where user_id = uid and mode = 'gauntlet';
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'gauntlet', p_score);
+    return p_score;
+  else
+    return existing_score;
+  end if;
+end;
+$$;
+
+-- Same discipline as submit_singleplayer_score() (Eogonim) - lower is
+-- better, 0-100 on a 10x10 board.
+create or replace function public.submit_gravity_score(p_score integer)
+returns integer
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  existing_score integer;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_score is null or p_score < 0 or p_score > 100 then
+    raise exception 'Invalid score';
+  end if;
+
+  select score into existing_score from public.singleplayer_runs where user_id = uid and mode = 'gravity' for update;
+
+  if existing_score is null then
+    insert into public.singleplayer_runs (user_id, mode, score) values (uid, 'gravity', p_score);
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'gravity', p_score);
+    return p_score;
+  elsif p_score < existing_score then
+    update public.singleplayer_runs set score = p_score, completed_at = now() where user_id = uid and mode = 'gravity';
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'gravity', p_score);
+    return p_score;
+  else
+    return existing_score;
+  end if;
+end;
+$$;
+
+create or replace function public.submit_chain_score(p_score integer)
+returns integer
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  existing_score integer;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_score is null or p_score < 0 or p_score > 100 then
+    raise exception 'Invalid score';
+  end if;
+
+  select score into existing_score from public.singleplayer_runs where user_id = uid and mode = 'chain' for update;
+
+  if existing_score is null then
+    insert into public.singleplayer_runs (user_id, mode, score) values (uid, 'chain', p_score);
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'chain', p_score);
+    return p_score;
+  elsif p_score < existing_score then
+    update public.singleplayer_runs set score = p_score, completed_at = now() where user_id = uid and mode = 'chain';
+    insert into public.personal_best_events (user_id, mode, value) values (uid, 'chain', p_score);
+    return p_score;
+  else
+    return existing_score;
+  end if;
+end;
+$$;
+
+-- Redefines get_record_progression() (last redefined Phase 60) - gauntlet
+-- joins ascension/blight/godbot as a higher-is-better mode; gravity and
+-- chain fall into the existing lower-is-better default.
+create or replace function public.get_record_progression()
+returns table (
+  mode text,
+  achieved_at timestamptz,
+  value numeric
+)
+language sql
+stable
+as $$
+  with runs as (
+    select
+      mode,
+      completed_at,
+      case when mode in ('speedrun', 'puzzle') then time_ms::numeric else score::numeric end as raw_value
+    from public.singleplayer_runs
+  ),
+  running as (
+    select
+      mode,
+      completed_at,
+      case
+        when mode in ('ascension', 'blight', 'godbot', 'gauntlet') then max(raw_value) over (partition by mode order by completed_at rows between unbounded preceding and current row)
+        else min(raw_value) over (partition by mode order by completed_at rows between unbounded preceding and current row)
+      end as running_best
+    from runs
+  ),
+  with_prev as (
+    select mode, completed_at, running_best,
+      lag(running_best) over (partition by mode order by completed_at) as prev_best
+    from running
+  )
+  select mode, completed_at as achieved_at, running_best as value
+  from with_prev
+  where prev_best is distinct from running_best
+  order by mode, achieved_at;
 $$;

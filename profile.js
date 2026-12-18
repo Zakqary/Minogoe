@@ -298,6 +298,20 @@ async function renderProfilePage() {
           .eq('mode', 'puzzle')
           .lt('time_ms', run.time_ms);
         boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">Puzzle &middot; ${formatSpTime(run.time_ms)}</div></div>`);
+      } else if (run.mode === 'gauntlet') {
+        const { count } = await supabaseClient
+          .from('singleplayer_runs')
+          .select('id', { count: 'exact', head: true })
+          .eq('mode', 'gauntlet')
+          .gt('score', run.score);
+        boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">Gauntlet &middot; ${run.score} round${run.score === 1 ? '' : 's'}</div></div>`);
+      } else if (run.mode === 'gravity' || run.mode === 'chain') {
+        const { count } = await supabaseClient
+          .from('singleplayer_runs')
+          .select('id', { count: 'exact', head: true })
+          .eq('mode', run.mode)
+          .lt('score', run.score);
+        boxes.push(`<div class="stat"><div class="stat-value">#${(count ?? 0) + 1}</div><div class="stat-label">${run.mode === 'gravity' ? 'Gravity' : 'Chain'} &middot; ${run.score} captured</div></div>`);
       }
     }
     if (boxes.length > 0) {

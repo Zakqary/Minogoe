@@ -68,6 +68,9 @@
           <button type="button" id="spTabShrink" class="sp-mode-tab">Shrink</button>
           <button type="button" id="spTabMutation" class="sp-mode-tab">Mutation</button>
           <button type="button" id="spTabPuzzle" class="sp-mode-tab">Puzzle</button>
+          <button type="button" id="spTabGauntlet" class="sp-mode-tab">Gauntlet</button>
+          <button type="button" id="spTabGravity" class="sp-mode-tab">Gravity</button>
+          <button type="button" id="spTabChain" class="sp-mode-tab">Chain</button>
         </div>
         <h3 id="spModeTitle">Speedrun</h3>
         <div class="sp-mode-credit" id="spModeCredit" style="display:none;">Idea by SgtBird08</div>
@@ -177,6 +180,24 @@
           <li>Instead of a plain empty board, a custom shape is generated that exactly fits your hand - every non-void square can be filled, with nothing left over. The shape can be one connected blob or several separate pockets.</li>
           <li>Placements aren't final - click a piece you've already placed to send it back to your hand and try a different spot or orientation.</li>
           <li>Clear 3 boards in a row (a fresh hand and shape each time) as fast as you can - your total time across all 3 is what gets saved to the leaderboard. Lower is better.</li>
+        </ul>
+        <ul id="spRulesGauntlet" style="display:none;">
+          <li>Each round deals a small hand of pieces and a single hole they exactly fill.</li>
+          <li>Fill the hole before the countdown hits zero to survive the round. Placements aren't final - click a placed piece to take it back.</li>
+          <li>Round 1 is 2 pieces. Every 2 rounds adds another piece (up to 10), and every round gives you less time per piece.</li>
+          <li>The run ends when the clock runs out. Score is rounds survived - higher is better.</li>
+        </ul>
+        <ul id="spRulesGravity" style="display:none;">
+          <li><em>10&times;10</em> board, one random piece at a time, no preview, nothing ever disappears.</li>
+          <li>Pieces drop in from the top: pick a column and an orientation, and the piece falls until it lands on the floor or another piece.</li>
+          <li>Scored like Eogonim - any empty pocket touching your pieces counts as captured territory, including gaps trapped under overhangs.</li>
+          <li>Run ends when your piece can't land fully on the board. Lowest captured wins.</li>
+        </ul>
+        <ul id="spRulesChain" style="display:none;">
+          <li><em>10&times;10</em> board, one random piece at a time, no preview, nothing ever disappears.</li>
+          <li>Your first piece can go anywhere. Every piece after that has to share an edge with the piece you placed right before it (outlined on the board).</li>
+          <li>Scored like Eogonim - any empty pocket touching your pieces counts as captured territory.</li>
+          <li>Run ends when your piece has no legal spot touching the last one. Lowest captured wins.</li>
         </ul>
       </div>
 

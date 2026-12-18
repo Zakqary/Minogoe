@@ -44,11 +44,11 @@
 //     share an edge with the piece placed immediately before it (see
 //     chainTouchesLast()).
 //   - Minefield: hidden mines, Minesweeper-style - every placed square shows
-//     how many mines are around it, and a piece that covers a mine blows up
-//     (3 lives). Score is safe squares covered.
-//   - Double Vision: two 8x8 boards with different blocked squares; every
-//     piece goes at the same coordinates on both, so it has to be legal on
-//     both. Score is open squares across both boards.
+//     how many mines are around it, and the first piece that covers a mine
+//     ends the run. Score is safe squares covered.
+//   - Double Vision: two 8x8 boards whose blocked squares are re-rolled for
+//     every piece; every piece goes at the same coordinates on both, so it
+//     has to be legal on both. Score is squares left uncovered.
 // Board size varies by mode (Speedrun: 9x9, everything else: 10x10) - see
 // BOARD_SIZES and setMode() below - so this is reassigned rather than a const.
 let BOARD_SIZE = 9;
@@ -345,12 +345,11 @@ const state = {
   // next placement has to touch. null before the first placement.
   chainLastCells: null,
   // Minefield-only - mineMask marks hidden mines (1 = mine), placed only
-  // after the first piece lands so it's always safe. mfLastBlast is how
-  // many mines the most recent piece hit (0 if it was safe), for the banner.
+  // after the first piece lands so it's always safe. mfExploded is set when
+  // a piece hits a mine, which ends the run.
   mineMask: new Uint8Array(BOARD_SIZE * BOARD_SIZE),
   mfMinesPlaced: false,
-  mfLives: 3,
-  mfLastBlast: 0,
+  mfExploded: false,
   // Double Vision-only - the second board. state.board is the left one.
   board2: new Uint8Array(BOARD_SIZE * BOARD_SIZE),
 };
@@ -405,8 +404,7 @@ function resetBoardState() {
   state.chainLastCells = null;
   state.mineMask = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
   state.mfMinesPlaced = false;
-  state.mfLives = MINEFIELD_LIVES;
-  state.mfLastBlast = 0;
+  state.mfExploded = false;
   state.board2 = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
 }
 
@@ -949,7 +947,6 @@ function finishChainRun() {
 
 // ---------- Minefield mode ----------
 const MINEFIELD_MINES = 12;
-const MINEFIELD_LIVES = 3;
 
 function neighbors8(cellIdx) {
   const r = Math.floor(cellIdx / BOARD_SIZE), c = cellIdx % BOARD_SIZE;
@@ -1013,15 +1010,36 @@ function finishMinefieldRun() {
 const DOUBLEVISION_BLOCKED = 6;
 
 // Blocked squares are board value 2 on each board, picked independently so
-// the two boards never match.
-function setupDoubleVisionBoards() {
+// the two boards never match. Re-rolled for every new piece: last piece's
+// blocked squares are cleared first, then up to DOUBLEVISION_BLOCKED new
+// ones go on each board's still-empty squares (fewer once a board is
+// nearly full).
+function rollDoubleVisionBlocked() {
   for (const board of [state.board, state.board2]) {
-    let placed = 0;
-    while (placed < DOUBLEVISION_BLOCKED) {
-      const i = Math.floor(rng() * board.length);
-      if (board[i] === 0) { board[i] = 2; placed++; }
+    const empty = [];
+    for (let i = 0; i < board.length; i++) {
+      if (board[i] === 2) board[i] = 0;
+      if (board[i] === 0) empty.push(i);
+    }
+    for (let k = 0; k < DOUBLEVISION_BLOCKED && empty.length > 0; k++) {
+      const pick = Math.floor(rng() * empty.length);
+      board[empty[pick]] = 2;
+      empty.splice(pick, 1);
     }
   }
+}
+
+// Rolls a blocked layout the piece about to be dealt can actually go in -
+// re-rolling a few times if the first layout happens to shut it out, so a
+// run only ends once the boards are genuinely too full for it, not on one
+// unlucky roll. Returns false if no attempt worked.
+const DOUBLEVISION_REROLL_ATTEMPTS = 30;
+function rollDoubleVisionBlockedFor(shapeName) {
+  for (let attempt = 0; attempt < DOUBLEVISION_REROLL_ATTEMPTS; attempt++) {
+    rollDoubleVisionBlocked();
+    if (doubleVisionHasAnyLegalMove(shapeName, state.board)) return true;
+  }
+  return false;
 }
 
 function doubleVisionHasAnyLegalMove(shapeName, board) {
@@ -1035,9 +1053,12 @@ function doubleVisionHasAnyLegalMove(shapeName, board) {
   return false;
 }
 
+// Every square on either board that no piece covers - blocked squares
+// count too, since they move every piece and never permanently fill
+// anything.
 function countDoubleVisionOpen() {
   let n = 0;
-  for (let i = 0; i < state.board.length; i++) n += (state.board[i] === 0 ? 1 : 0) + (state.board2[i] === 0 ? 1 : 0);
+  for (let i = 0; i < state.board.length; i++) n += (state.board[i] !== 1 ? 1 : 0) + (state.board2[i] !== 1 ? 1 : 0);
   return n;
 }
 
@@ -1212,7 +1233,6 @@ function startRun() {
   if (state.mode === 'blight') {
     for (let i = 0; i < 5; i++) spawnDeadCell();
   }
-  if (state.mode === 'doublevision') setupDoubleVisionBoards();
   if (state.mode === 'godbot') {
     state.gbHand = drawGodbotHand();
     state.gbTurn = 'player';
@@ -1273,6 +1293,9 @@ function spawnNextPiece() {
   if (state.mode === 'speedrun') state.pieceQueue.push(drawWeightedPiece());
   state.lastDrawnShape = shapeName;
   state.selected = { shapeName, orientationIndex: 0 };
+  // Double Vision: fresh blocked squares for every piece, rolled once the
+  // piece is known so the layout can be one it actually fits.
+  if (state.mode === 'doublevision') rollDoubleVisionBlockedFor(shapeName);
   if (!hasAnyLegalMove(shapeName, state.board)) {
     recomputeHover();
     if (state.mode === 'speedrun') failRun();
@@ -1310,20 +1333,16 @@ function commitPlacement(r0, c0) {
   if (!placementRuleAllows(shapeName, orientationIndex, r0, c0)) return;
 
   // Minefield: a piece covering any hidden mine blows up instead of being
-  // placed - every mine it touched is revealed (board value 2, never
-  // placeable again) and a life is lost.
+  // placed, and the run is over - every mine it touched is marked as the
+  // one that went off (board value 2) for the end-of-run reveal.
   if (state.mode === 'minefield') {
     const hits = ORIENTATIONS[shapeName][orientationIndex]
       .map(([dr, dc]) => idx(r0 + dr, c0 + dc))
       .filter((cellIdx) => state.mineMask[cellIdx]);
-    state.mfLastBlast = hits.length;
     if (hits.length > 0) {
       for (const cellIdx of hits) state.board[cellIdx] = 2;
-      state.mfLives--;
-      state.selected = null;
-      state.hover = null;
-      if (state.mfLives <= 0 || minefieldCleared()) finishMinefieldRun();
-      else spawnNextPiece();
+      state.mfExploded = true;
+      finishMinefieldRun();
       return;
     }
   }
@@ -2449,8 +2468,8 @@ function updateModeUI() {
   document.getElementById('spTimer').textContent =
     (mode === 'eogonim' || mode === 'blindeogonim' || mode === 'blight' || mode === 'gravity' || mode === 'chain') ? 'Captured: 0'
     : mode === 'gauntlet' ? `Round 1 - ${formatTime(gauntletRoundMs(1))}`
-    : mode === 'minefield' ? `Covered: 0 - Lives: ${MINEFIELD_LIVES}`
-    : mode === 'doublevision' ? 'Open squares: 0'
+    : mode === 'minefield' ? 'Covered: 0'
+    : mode === 'doublevision' ? `Open squares: ${2 * BOARD_SIZE * BOARD_SIZE}`
     : mode === 'ascension' ? `Round 1 - 0/${ascensionThreshold(1)}`
     : mode === 'godbot' ? 'You: 0 - Bot: 0'
     : mode === 'curse' ? 'Open squares: 0'
@@ -2681,10 +2700,9 @@ function render() {
       : state.finished ? `Survived: ${cleared} round${cleared === 1 ? '' : 's'}`
       : `Round 1 - ${formatTime(gauntletRoundMs(1))}`;
   } else if (state.mode === 'minefield') {
-    const lives = state.running || state.finished ? state.mfLives : MINEFIELD_LIVES;
-    document.getElementById('spTimer').textContent = `Covered: ${countMinefieldCovered(state.board)} - Lives: ${lives}`;
+    document.getElementById('spTimer').textContent = `Covered: ${countMinefieldCovered(state.board)}`;
   } else if (state.mode === 'doublevision') {
-    document.getElementById('spTimer').textContent = `Open squares: ${state.running || state.finished ? countDoubleVisionOpen() : 0}`;
+    document.getElementById('spTimer').textContent = `Open squares: ${countDoubleVisionOpen()}`;
   }
 
   if (!state.running && !state.finished) {
@@ -2714,9 +2732,9 @@ function render() {
                           : state.mode === 'chain'
                             ? "Every piece has to touch the one you placed right before it. Keep your captured territory as low as possible."
                             : state.mode === 'minefield'
-                              ? `${MINEFIELD_MINES} mines are hidden on the board. Every square you cover shows how many mines touch it - cover a mine and your piece blows up. ${MINEFIELD_LIVES} lives. Cover as many safe squares as you can.`
+                              ? `${MINEFIELD_MINES} mines are hidden on the board. Every square you cover shows how many mines touch it - cover a mine and your run is over. Cover as many safe squares as you can.`
                               : state.mode === 'doublevision'
-                                ? 'Two boards, different blocked squares. Every piece goes in the same spot on both boards, so it has to fit on both. Leave as few open squares as you can.'
+                                ? 'Two boards, with new blocked squares on each for every piece. Every piece goes in the same spot on both boards, so it has to fit on both. Leave as few open squares as you can.'
                                 : "You'll get one random piece at a time - place it anywhere it fits.";
   } else if (state.mode === 'gauntlet' && state.finished) {
     const cleared = state.gauntletRound - 1;
@@ -2731,14 +2749,12 @@ function render() {
     const covered = countMinefieldCovered(state.board);
     banner.textContent = minefieldCleared()
       ? `Field cleared! Covered all ${covered} safe squares`
-      : state.mfLives <= 0
-        ? `Out of lives. Covered ${covered} square${covered === 1 ? '' : 's'}`
+      : state.mfExploded
+        ? `Boom! You hit a mine. Covered ${covered} square${covered === 1 ? '' : 's'}`
         : `No room left. Covered ${covered} square${covered === 1 ? '' : 's'}`;
     pieceInfo.textContent = 'Every mine is revealed above. Click Restart to try for more.';
   } else if (state.mode === 'minefield' && state.selected) {
-    banner.textContent = state.mfLastBlast > 0
-      ? `Boom! ${state.mfLives} ${state.mfLives === 1 ? 'life' : 'lives'} left`
-      : 'Go!';
+    banner.textContent = 'Go!';
     pieceInfo.textContent = state.mfMinesPlaced
       ? `Placing ${state.selected.shapeName}. Numbers show how many mines touch each covered square. Press Q/E / scroll to rotate.`
       : `Placing ${state.selected.shapeName}. Your first piece is always safe - mines are placed after it lands. Press Q/E / scroll to rotate.`;

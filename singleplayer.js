@@ -2047,15 +2047,18 @@ function finishPuzzleRun() {
 // ---------- Gauntlet run flow ----------
 // Round 1 deals 2 pieces, and every 2 rounds adds one more (capped at 10, a
 // full Puzzle-sized hand). Time per piece starts at 9s and drops 0.4s every
-// round down to a 1.5s floor, so once the piece count caps out at round 17
-// the clock keeps squeezing until nobody can keep up.
+// round down to a 1.5s floor, and no round ever gets more than
+// GAUNTLET_MAX_ROUND_MS - so from round 5 on, every round has the same 25s
+// while the hand keeps growing, and past round 17 the clock keeps
+// squeezing until nobody can keep up.
 const GAUNTLET_MAX_PIECES = 10;
+const GAUNTLET_MAX_ROUND_MS = 25000;
 function gauntletPieceCount(round) {
   return Math.min(2 + Math.floor((round - 1) / 2), GAUNTLET_MAX_PIECES);
 }
 function gauntletRoundMs(round) {
   const perPieceSec = Math.max(1.5, 9 - 0.4 * (round - 1));
-  return Math.round(gauntletPieceCount(round) * perPieceSec * 1000);
+  return Math.min(GAUNTLET_MAX_ROUND_MS, Math.round(gauntletPieceCount(round) * perPieceSec * 1000));
 }
 
 // Fresh hand + hole for the given round, and a fresh countdown. The hole

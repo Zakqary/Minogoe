@@ -6290,3 +6290,234 @@ $$;
 alter table public.duel_mode_stats drop constraint if exists duel_mode_stats_mode_check;
 alter table public.duel_mode_stats add constraint duel_mode_stats_mode_check
   check (mode in ('speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gravity', 'chain', 'doublevision', 'blitz', 'tricolor'));
+
+-- ---------- Phase 72: Daily Minigame Attack ----------
+
+-- One seeded run per player per UTC day (dailyattack.js): one minigame per
+-- floor, each with a target that tightens with depth; missing a target ends
+-- the run. Ranked by floors cleared, ties broken by total time across the
+-- floors played. Rows are created by start_daily_attack() the moment a run
+-- starts - which is what makes it one attempt: refreshing or leaving mid-run
+-- can't start a second one, and whatever was already cleared still counts.
+create table if not exists public.daily_attack_runs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  day date not null,
+  floors_cleared integer not null default 0,
+  total_ms bigint not null default 0,
+  floors jsonb not null default '[]'::jsonb,   -- [{floor, mode, cleared, value, time_ms}]
+  powerups jsonb not null default '[]'::jsonb, -- powerup ids held when the run ended
+  finished boolean not null default false,
+  started_at timestamptz not null default now(),
+  finished_at timestamptz,
+  unique (user_id, day)
+);
+
+create index if not exists daily_attack_runs_day_idx on public.daily_attack_runs (day, floors_cleared desc, total_ms);
+
+alter table public.daily_attack_runs enable row level security;
+
+drop policy if exists "Daily attack runs are publicly readable" on public.daily_attack_runs;
+create policy "Daily attack runs are publicly readable"
+  on public.daily_attack_runs for select
+  using (true);
+
+-- No insert/update/delete policy - every write goes through the security
+-- definer functions below.
+
+-- One row per UTC day whose winner(s) have been paid (see
+-- award_daily_attack_winners() below). Once a day is here its results are
+-- final: record_daily_attack_floor() refuses any more floors for it.
+create table if not exists public.daily_attack_payouts (
+  day date primary key,
+  paid_at timestamptz not null default now()
+);
+
+alter table public.daily_attack_payouts enable row level security;
+-- No policies at all - only the security definer functions touch it.
+
+-- Starts today's run, or refuses if this account already started one today.
+-- Returns the server's UTC day, which the client seeds the whole run from.
+create or replace function public.start_daily_attack()
+returns date
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  today date := (now() at time zone 'utc')::date;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  perform public.award_daily_attack_winners();
+
+  insert into public.daily_attack_runs (user_id, day) values (uid, today)
+  on conflict (user_id, day) do nothing;
+  if not found then
+    raise exception 'You have already played today''s Daily Attack';
+  end if;
+
+  return today;
+end;
+$$;
+
+-- Records one finished floor. Floors must arrive in order (p_floor is the
+-- next one), and nothing can be added once the run is over. Same trust
+-- model as every submit_*_score() function: the game runs client-side, so
+-- the server can only check shape and order, not replay the floor.
+create or replace function public.record_daily_attack_floor(
+  p_day date,
+  p_floor integer,
+  p_mode text,
+  p_cleared boolean,
+  p_value numeric,
+  p_time_ms integer,
+  p_powerups jsonb,
+  p_run_over boolean
+)
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  run record;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_mode not in ('speedrun', 'eogonim', 'blight', 'godbot', 'curse', 'shrink', 'mutation', 'puzzle', 'gravity', 'chain', 'doublevision', 'blitz', 'tricolor') then
+    raise exception 'Invalid mode';
+  end if;
+  if p_time_ms is null or p_time_ms < 0 or p_time_ms > 3600000 then
+    raise exception 'Invalid time';
+  end if;
+
+  select * into run from public.daily_attack_runs where user_id = uid and day = p_day for update;
+  if run.id is null then
+    raise exception 'No Daily Attack run for that day';
+  end if;
+  if run.finished then
+    raise exception 'That run is already over';
+  end if;
+  if exists (select 1 from public.daily_attack_payouts where day = p_day) then
+    raise exception 'That day''s results are already final';
+  end if;
+  if p_floor is distinct from jsonb_array_length(run.floors) + 1 then
+    raise exception 'Floors must be recorded in order';
+  end if;
+
+  update public.daily_attack_runs set
+    floors = floors || jsonb_build_array(jsonb_build_object(
+      'floor', p_floor, 'mode', p_mode, 'cleared', p_cleared, 'value', p_value, 'time_ms', p_time_ms)),
+    floors_cleared = floors_cleared + case when p_cleared then 1 else 0 end,
+    total_ms = total_ms + p_time_ms,
+    powerups = coalesce(p_powerups, '[]'::jsonb),
+    finished = p_run_over,
+    finished_at = case when p_run_over then now() else null end
+  where id = run.id;
+end;
+$$;
+
+-- Closes a run that was left mid-floor (tab closed, page refreshed). The
+-- floors already recorded still count; the interrupted floor doesn't.
+create or replace function public.end_daily_attack(p_day date)
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  update public.daily_attack_runs set finished = true, finished_at = now()
+  where user_id = uid and day = p_day and not finished;
+end;
+$$;
+
+-- Pays 1 coin to each past day's winner(s) - ties on both floors cleared
+-- and total time all get the coin, same as the champions board below. No
+-- scheduler: like rollover_ranked_period_if_needed(), this runs
+-- opportunistically whenever someone opens the Daily Attack page
+-- (dailyattack.js) or starts a run. A day is only paid once it's closed:
+-- every run from it has finished, or it's 3+ hours past that day's end
+-- (a tab left open mid-run never calls end_daily_attack(), so it can't
+-- hold the day open forever; a floor can't take more than an hour anyway).
+-- The payouts insert is the claim - two callers racing on the same day
+-- both hit the primary key, and only the one whose insert lands pays.
+create or replace function public.award_daily_attack_winners()
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  today date := (now() at time zone 'utc')::date;
+  d date;
+begin
+  for d in
+    select r.day from public.daily_attack_runs r
+    where r.day < today
+      and not exists (select 1 from public.daily_attack_payouts pd where pd.day = r.day)
+    group by r.day
+    having bool_and(r.finished)
+        or now() >= ((r.day + 1)::timestamp at time zone 'utc') + interval '3 hours'
+    order by r.day
+  loop
+    insert into public.daily_attack_payouts (day) values (d) on conflict (day) do nothing;
+    if not found then
+      continue;
+    end if;
+
+    with ranked as (
+      select r.user_id,
+             rank() over (order by r.floors_cleared desc, r.total_ms asc) as rk
+      from public.daily_attack_runs r
+      where r.day = d and r.floors_cleared > 0
+    ), winners as (
+      select user_id from ranked where rk = 1
+    ), paid as (
+      update public.profiles
+      set coins = coins + 1, lifetime_coins_earned = lifetime_coins_earned + 1
+      where id in (select user_id from winners)
+      returning id
+    )
+    insert into public.coin_award_notifications (user_id, coins_amount, reason)
+    select id, 1, 'Daily Attack win on ' || to_char(d, 'Mon FMDD') from paid;
+  end loop;
+end;
+$$;
+
+-- "Most 1st place days": every finished UTC day's winner(s) - ties on both
+-- floors cleared and total time share the win - counted per player. Today
+-- never counts, since its leaderboard is still open. A day only has a
+-- winner if somebody cleared at least one floor.
+create or replace function public.get_daily_attack_champions()
+returns table (
+  user_id uuid,
+  username text,
+  avatar_id text,
+  title_id text,
+  wins bigint
+)
+language sql
+stable
+security definer set search_path = public
+as $$
+  with ranked as (
+    select r.user_id, r.day,
+           rank() over (partition by r.day order by r.floors_cleared desc, r.total_ms asc) as rk
+    from public.daily_attack_runs r
+    where r.day < (now() at time zone 'utc')::date and r.floors_cleared > 0
+  )
+  select p.id, p.username, p.avatar_id, p.title_id, count(*) as wins
+  from ranked
+  join public.profiles p on p.id = ranked.user_id
+  where ranked.rk = 1
+  group by p.id, p.username, p.avatar_id, p.title_id
+  order by wins desc, p.username
+  limit 20;
+$$;

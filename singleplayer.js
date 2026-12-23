@@ -82,6 +82,15 @@ let rng = Math.random;
 let rngSecondary = Math.random;
 function setRng(fn) { rng = fn; }
 function setSecondaryRng(fn) { rngSecondary = fn; }
+
+// Daily Minigame Attack (dailyattack.js) hooks. runMods holds the powerup
+// tweaks for the current floor (empty = every mode plays exactly as normal);
+// suppressSaves keeps a powered-up floor off the normal minigame
+// leaderboards. Solo play never sets either.
+let runMods = {};
+function setModifiers(mods) { runMods = mods || {}; }
+let suppressSaves = false;
+function setSuppressSaves(on) { suppressSaves = !!on; }
 // Duel-only: fired at the end of every finish*Run()/failRun() for a duel-
 // eligible mode, right after that run's own render()/save-guard, so duel.js
 // can react to "my round just ended" without polling state.finished on a
@@ -348,6 +357,7 @@ const state = {
   // Chain-only - cell indices of the most recently placed piece, which the
   // next placement has to touch. null before the first placement.
   chainLastCells: null,
+  chainPrevCells: null, // the piece before that - only read by the Loose Links powerup
   // 3-Color-only - the current piece's color (0-2, an index into
   // TRICOLOR_COLORS) and the color of every placed square (0 = none,
   // otherwise color index + 1).
@@ -420,6 +430,7 @@ function resetBoardState() {
   state.gauntletRound = 1;
   state.gauntletDeadline = null;
   state.chainLastCells = null;
+  state.chainPrevCells = null;
   state.tcColor = 0;
   state.tcCellColor = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
   state.tcHistory = [];
@@ -553,6 +564,9 @@ function hasLegalPlacementForOrientation(shapeName, orientationIndex, board, req
 function rollCurse(shapeName, board) {
   if (state.duelMode) {
     const pick = CURSE_TYPES[Math.floor(rngSecondary() * CURSE_TYPES.length)];
+    // Daily Attack's "Warded" powerup: no can't-rotate curse, swapped for
+    // the always-legal fallback without an extra draw.
+    if (pick === 'norotate' && runMods.curseNoRotate) return 'invisible';
     if (pick === 'norotate' && !hasLegalPlacementForOrientation(shapeName, 0, board, false)) return 'invisible';
     if (pick === 'noborder' && !hasLegalPlacementForOrientation(shapeName, 0, board, true)) return 'invisible';
     return pick;
@@ -618,9 +632,12 @@ function drawWeightedPiece() {
 const MUTATION_SIZE_WEIGHTS = [[3, 3], [4, 4], [5, 5], [6, 6], [7, 7]]; // [size, weight]
 const MUTATION_SIZE_WEIGHT_TOTAL = MUTATION_SIZE_WEIGHTS.reduce((sum, [, w]) => sum + w, 0);
 function drawMutationPiece() {
-  let roll = rng() * MUTATION_SIZE_WEIGHT_TOTAL;
-  let size = MUTATION_SIZE_WEIGHTS[MUTATION_SIZE_WEIGHTS.length - 1][0];
-  for (const [candidateSize, weight] of MUTATION_SIZE_WEIGHTS) {
+  // Daily Attack's "Trimmed" powerup drops the 7-square pieces.
+  const weights = runMods.mutationNoHeptomino ? MUTATION_SIZE_WEIGHTS.filter(([size]) => size < 7) : MUTATION_SIZE_WEIGHTS;
+  const total = weights.reduce((sum, [, w]) => sum + w, 0);
+  let roll = rng() * total;
+  let size = weights[weights.length - 1][0];
+  for (const [candidateSize, weight] of weights) {
     if (roll < weight) { size = candidateSize; break; }
     roll -= weight;
   }
@@ -941,7 +958,9 @@ function finishGravityRun() {
 // always true for the very first piece of a run.
 function chainTouchesLast(shapeName, orientationIndex, r0, c0) {
   if (!state.chainLastCells) return true;
-  const last = new Set(state.chainLastCells);
+  // Daily Attack's "Loose Links" powerup: touching either of the last two
+  // pieces is enough.
+  const last = new Set(runMods.chainLastTwo && state.chainPrevCells ? [...state.chainLastCells, ...state.chainPrevCells] : state.chainLastCells);
   for (const [dr, dc] of ORIENTATIONS[shapeName][orientationIndex]) {
     const r = r0 + dr, c = c0 + dc;
     for (const [nr, nc] of [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]]) {
@@ -1048,7 +1067,7 @@ function rollDoubleVisionBlocked() {
       if (board[i] === 2) board[i] = 0;
       if (board[i] === 0) empty.push(i);
     }
-    for (let k = 0; k < DOUBLEVISION_BLOCKED && empty.length > 0; k++) {
+    for (let k = 0; k < (runMods.dvBlocked ?? DOUBLEVISION_BLOCKED) && empty.length > 0; k++) {
       // rngSecondary, not rng: how many squares are empty (and how many
       // re-rolls happen) depends on the board, so drawing from rng would
       // shift the piece sequence - and in a duel, desync the two players'
@@ -1105,6 +1124,8 @@ function finishDoubleVisionRun() {
 
 // ---------- Blitz mode ----------
 const BLITZ_PIECE_MS = 3000;
+// Daily Attack's "Steady Hands" powerup lengthens it.
+function blitzPieceMs() { return runMods.blitzPieceMs ?? BLITZ_PIECE_MS; }
 
 // The clock ran out - drop the current piece into a uniformly random legal
 // spot (any orientation). spawnNextPiece() only ever deals a piece that has
@@ -1130,7 +1151,7 @@ function blitzAutoPlace() {
   if (state.running) {
     // The new piece's clock only starts once the lockout below ends, so
     // the lockout never eats into its 3 seconds.
-    state.blitzDeadline = Date.now() + BLITZ_INPUT_GRACE_MS + BLITZ_PIECE_MS;
+    state.blitzDeadline = Date.now() + BLITZ_INPUT_GRACE_MS + blitzPieceMs();
     // A phone's first tap only previews, so a preview tap made for the
     // piece the clock just placed must not count toward placing the new
     // one - the next tap starts over with a fresh preview.
@@ -1151,7 +1172,7 @@ function blitzInputBlocked() {
 function blitzSecondsLeft() {
   // Capped at the full clock - during the post-auto-place lockout the real
   // deadline is a little further out than that.
-  return Math.min(BLITZ_PIECE_MS, Math.max(0, (state.blitzDeadline ?? Date.now()) - Date.now())) / 1000;
+  return Math.min(blitzPieceMs(), Math.max(0, (state.blitzDeadline ?? Date.now()) - Date.now())) / 1000;
 }
 
 // Runs on the shared 50ms timer tick while a Blitz run is going.
@@ -1213,8 +1234,10 @@ function tricolorHasAnyLegalMove(shapeName, board) {
 // depends only on earlier colors, never the board - so duels stay in sync.
 const TRICOLOR_WINDOW = 5;
 function drawTricolorColor() {
-  const recent = state.tcHistory.slice(-(TRICOLOR_WINDOW - 1));
-  const slotsAfter = TRICOLOR_WINDOW - 1 - recent.length;
+  // Daily Attack's "Prism" powerup shrinks the window to 4.
+  const windowSize = runMods.tricolorWindow ?? TRICOLOR_WINDOW;
+  const recent = state.tcHistory.slice(-(windowSize - 1));
+  const slotsAfter = windowSize - 1 - recent.length;
   const allowed = [];
   for (let c = 0; c < TRICOLOR_COLORS.length; c++) {
     const seen = new Set([...recent, c]);
@@ -1399,7 +1422,7 @@ function startRun() {
     state.unlockedShapes = [];
   }
   if (state.mode === 'blight') {
-    for (let i = 0; i < 5; i++) spawnDeadCell();
+    for (let i = 0; i < (runMods.blightStartDead ?? 5); i++) spawnDeadCell();
   }
   if (state.mode === 'godbot') {
     state.gbHand = drawGodbotHand();
@@ -1491,7 +1514,7 @@ function spawnNextPiece() {
   // reads it.
   if (state.mode === 'curse') state.curseActive = rollCurse(shapeName, state.board);
   // Blitz: the new piece's clock starts the moment it's dealt.
-  if (state.mode === 'blitz') state.blitzDeadline = Date.now() + BLITZ_PIECE_MS;
+  if (state.mode === 'blitz') state.blitzDeadline = Date.now() + blitzPieceMs();
   recomputeHover();
   render();
 }
@@ -1539,7 +1562,10 @@ function commitPlacement(r0, c0) {
     cells.push(cell);
   }
   state.pieceCells.set(id, cells);
-  if (state.mode === 'chain') state.chainLastCells = cells;
+  if (state.mode === 'chain') {
+    state.chainPrevCells = state.chainLastCells;
+    state.chainLastCells = cells;
+  }
   if (state.mode === 'tricolor') for (const cellIdx of cells) state.tcCellColor[cellIdx] = state.tcColor + 1;
   if (state.mode === 'minefield' && !state.mfMinesPlaced) placeMines(cells);
   if (state.mode === 'doublevision') for (const cellIdx of cells) state.board2[cellIdx] = 1;
@@ -1580,7 +1606,7 @@ function commitPlacement(r0, c0) {
     // next-piece checks below, same timing Blight's dead-square spawn
     // already uses, so a ring landing on the last open gap can itself end
     // the run.
-    if (state.shrinkPieceCount % 4 === 0) {
+    if (state.shrinkPieceCount % (runMods.shrinkEvery ?? 4) === 0) {
       applyShrinkRing();
       state.shrinkRingDepth++;
     }
@@ -2800,7 +2826,8 @@ function drawBoard() {
   if (state.mode === 'chain' && state.chainLastCells && state.running) {
     ctx.strokeStyle = '#f2c14e';
     ctx.lineWidth = 3;
-    for (const cellIdx of state.chainLastCells) {
+    const outlined = runMods.chainLastTwo && state.chainPrevCells ? [...state.chainLastCells, ...state.chainPrevCells] : state.chainLastCells;
+    for (const cellIdx of outlined) {
       const r = Math.floor(cellIdx / BOARD_SIZE), c = cellIdx % BOARD_SIZE;
       ctx.strokeRect(c * CELL_PX + 2.5, r * CELL_PX + 2.5, CELL_PX - 5, CELL_PX - 5);
     }
@@ -2934,7 +2961,7 @@ function render() {
                               : state.mode === 'doublevision'
                                 ? 'Two boards, with new blocked squares on each for every piece. Every piece goes in the same spot on both boards, so it has to fit on both. Leave as few open squares as you can.'
                                 : state.mode === 'blitz'
-                                  ? `Eogonim on a clock: you get ${BLITZ_PIECE_MS / 1000} seconds per piece. Too slow and it drops into a random spot for you. Keep your captured territory as low as possible.`
+                                  ? `Eogonim on a clock: you get ${blitzPieceMs() / 1000} seconds per piece. Too slow and it drops into a random spot for you. Keep your captured territory as low as possible.`
                                   : state.mode === 'tricolor'
                                     ? 'Every piece comes in red, gold or blue, and two pieces of the same color can never share an edge. Fill as much of the board as you can.'
                                     : "You'll get one random piece at a time - place it anywhere it fits.";
@@ -3344,6 +3371,7 @@ document.querySelector('.rules-panel h3')?.addEventListener('click', () => {
 
 // ---------- Leaderboard ----------
 async function saveScoreIfBest(timeMs) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your time to the leaderboard.';
@@ -3368,6 +3396,7 @@ async function saveScoreIfBest(timeMs) {
 // direction/shape as submit_singleplayer_time(), just a total across 3
 // boards instead of one.
 async function savePuzzleTimeIfBest(timeMs) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your time to the leaderboard.';
@@ -3387,6 +3416,7 @@ async function savePuzzleTimeIfBest(timeMs) {
 // Same server-decides-if-it's-better discipline as saveScoreIfBest(), via
 // submit_singleplayer_score() instead of submit_singleplayer_time().
 async function saveEogonimScoreIfBest(score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3408,6 +3438,7 @@ async function saveEogonimScoreIfBest(score) {
 // hardcoded to mode = 'eogonim' and Blind Eogonim keeps its own leaderboard
 // row per user, same as every other mode.
 async function saveBlindEogonimScoreIfBest(score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3427,6 +3458,7 @@ async function saveBlindEogonimScoreIfBest(score) {
 // Same discipline again, via submit_ascension_score() - the one case where
 // "better" means HIGHER, not lower (more rounds cleared).
 async function saveAscensionScoreIfBest(rounds) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3447,6 +3479,7 @@ async function saveAscensionScoreIfBest(rounds) {
 // direction as submit_ascension_score(), just captured squares instead of
 // rounds cleared.
 async function saveBlightScoreIfBest(score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3469,6 +3502,7 @@ async function saveBlightScoreIfBest(score) {
 // bot, which is common), so the message doesn't assume a plain positive
 // number the way every other mode's does.
 async function saveGodbotScoreIfBest(score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3489,6 +3523,7 @@ async function saveGodbotScoreIfBest(score) {
 // direction as submit_singleplayer_score()/submit_blindeogonim_score(), just
 // counting leftover open squares instead of captured territory.
 async function saveCurseScoreIfBest(score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3509,6 +3544,7 @@ async function saveCurseScoreIfBest(score) {
 // direction as submit_curse_score(), just squares lost to the void instead
 // of leftover open squares.
 async function saveShrinkScoreIfBest(score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3529,6 +3565,7 @@ async function saveShrinkScoreIfBest(score) {
 // same direction as submit_curse_score()/submit_shrink_score(), just plain
 // leftover open squares with no void/dead-square wrinkle.
 async function saveMutationScoreIfBest(score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3549,6 +3586,7 @@ async function saveMutationScoreIfBest(score) {
 // the newer modes whose RPCs all take a single p_score. Which direction
 // counts as "better" lives in each RPC.
 async function saveModeScoreIfBest(rpcName, score) {
+  if (suppressSaves) return;
   const user = Auth.getUser();
   if (!user) {
     document.getElementById('spSaveStatus').textContent = 'Sign in to save your score to the leaderboard.';
@@ -3680,6 +3718,8 @@ window.SingleplayerEngine = {
   mulberry32,
   precomputeAllPuzzleRounds,
   setOnRoundFinished,
+  setModifiers,
+  setSuppressSaves,
   formatTime,
   forceEndRun,
   // Duel-only: lets duel.js force Eogonim/Blight rounds to end early at

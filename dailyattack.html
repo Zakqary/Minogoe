@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Minogoe - Daily Minigame Attack</title>
+<link rel="icon" href="favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-stats">
+      <span id="onlineCount" class="online-count">&nbsp;</span>
+      <span id="gamesPlayedCount" class="online-count">&nbsp;</span>
+    </div>
+    <a href="index.html"><img src="Minogoe.png" alt="Minogoe" class="logo"></a>
+    <div id="authWidget" class="auth-widget"></div>
+  </header>
+  <div id="registerBanner" class="register-banner" style="display:none;">
+    <span>Register for an account to play with others, save your replays, earn coins, and collect pets!</span>
+    <button type="button" id="registerBannerBtn" class="register-banner-btn">Sign Up</button>
+  </div>
+  <nav class="site-nav">
+    <div class="site-nav-row">
+      <a href="index.html">Play</a>
+      <a href="shop.html">Shop</a>
+      <a href="garden.html">Garden</a>
+      <a href="singleplayer.html">Minigames</a>
+      <a href="dailyattack.html">Daily Attack</a>
+    </div>
+    <div class="site-nav-row">
+      <a href="profile.html">Profile</a>
+      <a href="leaderboard.html">Leaderboard</a>
+      <a href="recent.html">Recent Games</a>
+      <a href="stats.html">Stats</a>
+      <a href="admin.html" id="adminNavLink" style="display:none;">Admin</a>
+    </div>
+  </nav>
+  <!-- Floor announcement - reuses the duel page's full-screen overlay
+       styles (see dailyattack.js's nextFloor()). -->
+  <div class="duel-announcement" id="duelAnnouncement" style="display:none;">
+    <div class="duel-announcement-sub" id="duelAnnouncementSub">Floor 1</div>
+    <div class="duel-announcement-mode" id="duelAnnouncementMode">Speedrun</div>
+    <div class="duel-announcement-sub" id="daAnnouncementTarget"></div>
+    <div class="duel-announcement-countdown" id="duelAnnouncementCountdown"></div>
+  </div>
+  <div class="app singleplayer-app">
+    <div class="board-panel">
+      <div class="board-wrapper">
+        <canvas id="board"></canvas>
+        <div class="mobile-rotate-btns">
+          <button id="mobileRotateCcwBtn" class="mobile-rotate-btn" aria-label="Rotate piece counter-clockwise" type="button">&#8634;</button>
+          <button id="mobileRotateBtn" class="mobile-rotate-btn" aria-label="Rotate piece clockwise" type="button">&#8635;</button>
+        </div>
+      </div>
+      <div class="turn-banner-row">
+        <div class="turn-banner" id="spBanner">Today's Daily Attack</div>
+        <div class="turn-timer" id="spTimer">0:00.00</div>
+      </div>
+      <div class="selection-info" id="spPieceInfo">One run a day, the same floors for everyone.</div>
+      <div class="rotate-hint">Press <strong>Q</strong>/<strong>E</strong> or scroll to rotate, <strong>F</strong> to flip, or use the rotate buttons. Tap the board once to preview, tap again to place.</div>
+    </div>
+
+    <div class="side-panel">
+      <div class="online-panel">
+        <h3>Daily Minigame Attack</h3>
+        <div id="daPanel" class="da-panel">Loading...</div>
+        <div id="daStatus" class="da-status" style="display:none;"></div>
+
+        <!-- Everything below is singleplayer.js's own per-mode UI (current
+             piece, GodBot hand, curse panel, puzzle hand, ...), reused as-is
+             the same way duel.html does - dailyattack.js drives setMode()/
+             startRun() itself, so the mode tabs and Start button stay hidden. -->
+        <div class="sp-mode-tabs" style="display:none;">
+          <button type="button" id="spTabSpeedrun" class="sp-mode-tab active">Speedrun</button>
+          <button type="button" id="spTabEogonim" class="sp-mode-tab">Eogonim</button>
+          <button type="button" id="spTabBlindEogonim" class="sp-mode-tab">Blind Eogonim</button>
+          <button type="button" id="spTabAscension" class="sp-mode-tab">Ascension</button>
+          <button type="button" id="spTabBlight" class="sp-mode-tab">Blight</button>
+          <button type="button" id="spTabGodbot" class="sp-mode-tab">GodBot</button>
+          <button type="button" id="spTabCurse" class="sp-mode-tab">Curse</button>
+          <button type="button" id="spTabShrink" class="sp-mode-tab">Shrink</button>
+          <button type="button" id="spTabMutation" class="sp-mode-tab">Mutation</button>
+          <button type="button" id="spTabPuzzle" class="sp-mode-tab">Puzzle</button>
+        </div>
+        <h3 id="spModeTitle">Speedrun</h3>
+        <div class="sp-mode-credit" id="spModeCredit" style="display:none;">Idea by SgtBird08</div>
+        <button id="spStartBtn" style="display:none;">Start</button>
+        <div class="sp-current-piece">
+          <canvas id="spCurrentPieceIcon" style="display:none;"></canvas>
+          <span id="spCurrentPieceLabel">-</span>
+        </div>
+        <div class="sp-upcoming-label" id="spUpcomingLabel">Up next:</div>
+        <div class="sp-upcoming-pieces" id="spUpcomingPieces"></div>
+        <div class="sp-upcoming-label" id="spUnlockedLabel" style="display:none;">Your shapes:</div>
+        <div class="sp-upcoming-pieces" id="spUnlockedShapes" style="display:none;"></div>
+        <div id="spPieceChoices" class="sp-piece-choices" style="display:none;"></div>
+
+        <div id="spGodbotHand" class="sp-godbot-hand" style="display:none;"></div>
+        <div id="spGodbotPowerups" class="sp-power-panel" style="display:none;">
+          <div class="sp-power-label">Bot's bonus action</div>
+          <div class="sp-power-line" data-power="again">Goes again</div>
+          <div class="sp-power-line" data-power="remove">Removes one of your pieces</div>
+          <div class="sp-power-line" data-power="blight">Blights one of your territories</div>
+          <div class="sp-power-line" data-power="reroll">Rerolls your hand</div>
+        </div>
+
+        <div id="spCursePanel" class="sp-power-panel" style="display:none;">
+          <div class="sp-power-label">This piece's curse</div>
+          <div class="sp-power-line" data-curse="norotate">Can't rotate or flip</div>
+          <div class="sp-power-line" data-curse="noborder">Can't touch the border</div>
+          <div class="sp-power-line" data-curse="invisible">Invisible while placing</div>
+          <div class="sp-power-line" data-curse="blightspot">Blight spot after placing</div>
+        </div>
+
+        <div id="spPuzzleHand" class="sp-godbot-hand" style="display:none;"></div>
+
+        <div class="online-status" id="spSaveStatus"></div>
+
+        <!-- singleplayer.js's updateModeUI() unconditionally toggles
+             .style.display on every one of these 10 ids regardless of what
+             page loaded it - never shown here (this whole block stays
+             display:none), just present so that call never throws on a
+             null element. -->
+        <div style="display:none;">
+          <ul id="spRulesSpeedrun"></ul>
+          <ul id="spRulesEogonim"></ul>
+          <ul id="spRulesBlindEogonim"></ul>
+          <ul id="spRulesAscension"></ul>
+          <ul id="spRulesBlight"></ul>
+          <ul id="spRulesGodbot"></ul>
+          <ul id="spRulesCurse"></ul>
+          <ul id="spRulesShrink"></ul>
+          <ul id="spRulesMutation"></ul>
+          <ul id="spRulesPuzzle"></ul>
+          <span id="spCasualQueueCount"></span>
+          <span id="spRankedQueueCount"></span>
+        </div>
+      </div>
+
+      <div class="rules-panel">
+        <h3>How It Works</h3>
+        <ul>
+          <li>One run per day, and everyone gets the same floors, pieces and curses. A new run unlocks at midnight UTC.</li>
+          <li>Each floor is a minigame with a target score. Hit it to go down a floor - miss it and your run is over. Targets get harder the deeper you go.</li>
+          <li>Pick a powerup before floor 1 and another after every 3rd floor. Each powerup only changes certain minigames.</li>
+          <li>A floor none of your powerups affect still counts toward that minigame's normal leaderboard.</li>
+          <li>Ranked by floors cleared, then by total time. Each day's winner gets 1 coin (ties all get one), and the all-time board counts days finished in 1st place.</li>
+          <li>You get one attempt - leaving or refreshing mid-run ends it, keeping the floors you'd cleared.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="right-panel">
+      <div class="log-panel sp-leaderboard-panel">
+        <div class="da-board-tabs">
+          <button type="button" id="daTabToday" class="sp-mode-tab active">Today</button>
+          <button type="button" id="daTabChampions" class="sp-mode-tab">Most 1st Place Days</button>
+        </div>
+        <div id="daLeaderboard">Loading...</div>
+        <!-- singleplayer.js's own per-mode leaderboard - kept, never shown. -->
+        <div style="display:none;">
+          <h3 id="spLeaderboardTitle"></h3>
+          <div id="spLeaderboard"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="auth.js"></script>
+<script src="catalog.js"></script>
+<script src="auth-ui.js"></script>
+<script src="presence.js"></script><script src="checkin.js"></script>
+<script src="mino-notify.js"></script>
+<script src="singleplayer.js"></script>
+<script src="dailyattack.js"></script>
+</body>
+</html>

@@ -560,7 +560,11 @@ function normalizeResult(mode) {
   if (mode === 'puzzle') return { completed: true, metric: null, timeMs: s.finalTimeMs };
   if (mode === 'godbot') return { completed: true, metric: s.godbotScore1 - s.godbotScore2, timeMs: null };
   if (mode === 'doublevision') return { completed: true, metric: countDoubleVisionOpen(), timeMs: null };
-  // eogonim, blight, curse, shrink, mutation, gravity, chain, blitz, tricolor all use state.totalCaptured as
+  // Curse never keeps a running tally in totalCaptured (its score is read
+  // fresh off the board), so reading totalCaptured gave both players 0 and
+  // every Curse round was a tie.
+  if (mode === 'curse') return { completed: true, metric: countCurseOpenSquares(s.board), timeMs: null };
+  // eogonim, blight, shrink, mutation, gravity, chain, blitz, tricolor all use state.totalCaptured as
   // their live/final tally - see each mode's own finish*Run().
   return { completed: true, metric: s.totalCaptured, timeMs: null };
 }

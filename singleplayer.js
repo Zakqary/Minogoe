@@ -366,6 +366,8 @@ const state = {
   // and how many pieces the clock has placed for you this run.
   blitzDeadline: null,
   blitzAutoPlaced: 0,
+  // Date.now() of the clock's last auto-placement - see blitzInputBlocked().
+  blitzAutoAt: 0,
   blitzPlacingAuto: false,
   blitzLastWasAuto: false,
 };
@@ -427,6 +429,7 @@ function resetBoardState() {
   state.board2 = new Uint8Array(BOARD_SIZE * BOARD_SIZE);
   state.blitzDeadline = null;
   state.blitzAutoPlaced = 0;
+  state.blitzAutoAt = 0;
   state.blitzPlacingAuto = false;
   state.blitzLastWasAuto = false;
 }
@@ -1122,7 +1125,18 @@ function blitzAutoPlace() {
   state.selected.orientationIndex = oi;
   state.blitzAutoPlaced++;
   state.blitzPlacingAuto = true;
+  state.blitzAutoAt = Date.now();
   commitPlacement(r0, c0);
+}
+
+// A click or tap that lands just after the clock placed a piece was meant
+// for THAT piece, not the new one that just appeared under the pointer -
+// without this, a last-instant click placed the new piece too, so it looked
+// like one click did two placements. Nobody can react to a freshly dealt
+// piece this fast anyway.
+const BLITZ_INPUT_GRACE_MS = 300;
+function blitzInputBlocked() {
+  return state.mode === 'blitz' && Date.now() - state.blitzAutoAt < BLITZ_INPUT_GRACE_MS;
 }
 
 function blitzSecondsLeft() {
@@ -3200,8 +3214,19 @@ canvas.addEventListener('mouseleave', () => {
   drawBoard();
 });
 
+// Blitz places on mousedown rather than click: a click only fires on
+// release, which can land after the deadline even when the press came
+// before it. The click handler below skips Blitz so a press doesn't also
+// place the next piece on release.
+canvas.addEventListener('mousedown', (e) => {
+  if (!state.running || state.mode !== 'blitz' || e.button !== 0) return;
+  if (blitzInputBlocked()) return;
+  if (state.selected && state.hover && state.hover.valid) commitPlacement(state.hover.r0, state.hover.c0);
+});
+
 canvas.addEventListener('click', () => {
   if (!state.running) return;
+  if (state.mode === 'blitz') return;
   // Puzzle only - clicking an already-placed piece picks it up, but ONLY
   // when nothing is currently selected. Holding a piece always means "try
   // to place it here" instead - see tryPuzzlePickup()'s own comment for
@@ -3249,7 +3274,7 @@ canvas.addEventListener('touchstart', (e) => {
     return;
   }
 
-  if (wasSameCell && state.hover) {
+  if (wasSameCell && state.hover && !blitzInputBlocked()) {
     if (state.hover.valid) {
       commitPlacement(state.hover.r0, state.hover.c0);
       state.lastTapCell = null;

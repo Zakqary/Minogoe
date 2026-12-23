@@ -6353,6 +6353,14 @@ begin
 
   perform public.award_daily_attack_winners();
 
+  -- Playtesting: the admin account (same username gate as
+  -- admin_get_monitor_data()) can replay today as often as it likes.
+  -- Starting again wipes today's earlier run, so it also drops off the
+  -- Today board until the new one records a floor.
+  if exists (select 1 from public.profiles where id = uid and username = 'AVNJ') then
+    delete from public.daily_attack_runs where user_id = uid and day = today;
+  end if;
+
   insert into public.daily_attack_runs (user_id, day) values (uid, today)
   on conflict (user_id, day) do nothing;
   if not found then

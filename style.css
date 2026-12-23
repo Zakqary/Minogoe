@@ -4482,6 +4482,7 @@ body.in-duel .duel-frame-host {
 }
 .da-start-btn:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); }
 .da-start-btn:disabled { opacity: 0.6; cursor: default; }
+.da-replay-btn { margin-top: 14px; min-width: 0; padding: 9px 20px; font-size: 13px; }
 
 .da-stage-warning {
   margin: 12px 0 0;

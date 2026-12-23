@@ -333,8 +333,10 @@ async function renderIdle() {
       <h2 class="da-stage-title">You've played today</h2>
       ${row.interrupted ? '<p class="da-stage-lead">Your run was interrupted, so it ended there. The floors you cleared still count.</p>' : ''}
       ${summaryHtml(row.floors_cleared, row.total_ms)}
+      ${adminReplayHtml()}
       ${resetLine()}
     `);
+    wireAdminReplay();
     return;
   }
   setStage(`
@@ -348,6 +350,23 @@ async function renderIdle() {
     ${resetLine()}
   `);
   $('daStartBtn').addEventListener('click', startDailyRun);
+}
+
+// Admin playtesting: start_daily_attack() lets AVNJ replay today (the
+// server wipes the earlier run), so the button only appears for that
+// account. Everyone else is still held to one run a day server-side.
+function isAdmin() {
+  const profile = Auth.getProfile && Auth.getProfile();
+  return !!profile && profile.username === 'AVNJ';
+}
+function adminReplayHtml() {
+  return isAdmin() ? '<button type="button" id="daReplayBtn" class="da-start-btn da-replay-btn">Play again (admin)</button>' : '';
+}
+function wireAdminReplay() {
+  const btn = $('daReplayBtn');
+  if (!btn) return;
+  btn.id = 'daStartBtn';
+  btn.addEventListener('click', startDailyRun);
 }
 
 async function startDailyRun() {
@@ -535,8 +554,10 @@ function finishDailyRun(saveError) {
       <h2 class="da-stage-title">Run over</h2>
       <p class="da-stage-lead">You missed floor ${da.floor}, ${escapeHtml(DA_LABEL[mode])}.</p>
       ${summaryHtml(da.floorsCleared, da.totalMs)}
+      ${adminReplayHtml()}
       ${resetLine()}
     `);
+    wireAdminReplay();
   }, { once: true });
 }
 

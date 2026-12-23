@@ -1127,20 +1127,31 @@ function blitzAutoPlace() {
   state.blitzPlacingAuto = true;
   state.blitzAutoAt = Date.now();
   commitPlacement(r0, c0);
+  if (state.running) {
+    // The new piece's clock only starts once the lockout below ends, so
+    // the lockout never eats into its 3 seconds.
+    state.blitzDeadline = Date.now() + BLITZ_INPUT_GRACE_MS + BLITZ_PIECE_MS;
+    // A phone's first tap only previews, so a preview tap made for the
+    // piece the clock just placed must not count toward placing the new
+    // one - the next tap starts over with a fresh preview.
+    state.lastTapCell = null;
+  }
 }
 
-// A click or tap that lands just after the clock placed a piece was meant
-// for THAT piece, not the new one that just appeared under the pointer -
-// without this, a last-instant click placed the new piece too, so it looked
-// like one click did two placements. Nobody can react to a freshly dealt
-// piece this fast anyway.
-const BLITZ_INPUT_GRACE_MS = 300;
+// A click or tap that lands shortly after the clock placed a piece was
+// meant for THAT piece, not the new one that just appeared under the
+// pointer - without this, a last-instant click placed the new piece too, so
+// it looked like one click did two placements. 300ms proved too short:
+// noticing the piece changed takes most people well over that.
+const BLITZ_INPUT_GRACE_MS = 600;
 function blitzInputBlocked() {
   return state.mode === 'blitz' && Date.now() - state.blitzAutoAt < BLITZ_INPUT_GRACE_MS;
 }
 
 function blitzSecondsLeft() {
-  return Math.max(0, (state.blitzDeadline ?? Date.now()) - Date.now()) / 1000;
+  // Capped at the full clock - during the post-auto-place lockout the real
+  // deadline is a little further out than that.
+  return Math.min(BLITZ_PIECE_MS, Math.max(0, (state.blitzDeadline ?? Date.now()) - Date.now())) / 1000;
 }
 
 // Runs on the shared 50ms timer tick while a Blitz run is going.

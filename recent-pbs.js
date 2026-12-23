@@ -4,8 +4,8 @@
 // days, with board_rank = where that score stands against everyone else's
 // current best in the mode.
 //
-//   Right, "Leaderboard Climbers": PBs that land in a mode's top 10.
-//   Left,  "Fresh PBs": every other recent PB.
+//   Right, "Recent Top 10s": PBs that land in a mode's top 10.
+//   Left,  "Recent PBs": every other recent PB.
 //
 // A PB only ever shows in one column. Wrapped in an IIFE because this page
 // also loads game.js, whose top-level names would collide with ours.
@@ -66,25 +66,22 @@
 
   function rankBadge(rank) {
     if (rank > CLIMBER_RANK) return '';
-    const tier = rank === 1 ? 'gold' : rank === 2 ? 'silver' : rank === 3 ? 'bronze' : 'top';
-    const text = rank === 1 ? '&#9733; #1' : `#${rank}`;
-    return `<span class="pb-rank pb-rank-${tier}" title="#${rank} on the leaderboard">${text}</span>`;
+    return `<span class="pb-rank${rank <= 3 ? ` pb-rank-${rank}` : ''}" title="#${rank} on the leaderboard">#${rank}</span>`;
   }
 
-  function cardHtml(e, i) {
+  function rowHtml(e) {
     const info = MODE_INFO[e.mode] || { label: e.mode, color: '#a89db2' };
     const [big, unit] = formatValue(e.mode, Number(e.value));
     const rank = Number(e.board_rank);
     return `
-      <a class="pb-card" href="singleplayer.html?mode=${encodeURIComponent(e.mode)}"
-         style="--pb-color: ${info.color}; animation-delay: ${i * 60}ms"
-         title="Play ${escapeHtml(info.label)}">
-        <div class="pb-card-top">
+      <a class="pb-row" href="singleplayer.html?mode=${encodeURIComponent(e.mode)}"
+         style="--pb-color: ${info.color}" title="Play ${escapeHtml(info.label)}">
+        <div class="pb-row-top">
           <span class="pb-mode">${escapeHtml(info.label)}</span>
           ${rankBadge(rank)}
         </div>
         <div class="pb-value"><span class="pb-value-big">${escapeHtml(big)}</span>${unit ? ` <span class="pb-value-unit">${escapeHtml(unit)}</span>` : ''}</div>
-        <div class="pb-card-bottom">
+        <div class="pb-row-bottom">
           <span class="pb-player">${avatarHtml(e.avatar_id, 18)}<span class="pb-player-name">${escapeHtml(e.username)}</span></span>
           <span class="pb-when">${ago(e.achieved_at)}</span>
         </div>
@@ -93,7 +90,7 @@
 
   function renderColumn(el, rows, emptyText) {
     el.innerHTML = rows.length
-      ? rows.map(cardHtml).join('')
+      ? rows.map(rowHtml).join('')
       : `<div class="pb-empty">${emptyText}</div>`;
   }
 

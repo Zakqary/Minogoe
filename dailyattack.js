@@ -187,6 +187,20 @@ const $ = (id) => document.getElementById(id);
 function setPanel(html) { $('daPanel').innerHTML = html; }
 function setBanner(msg) { $('spBanner').textContent = msg; }
 
+// The center column shows either the board (while a floor is announced,
+// played, or showing its result) or the stage card: start screen, powerup
+// picks, run summary. The left floor card only matters while the board is
+// up, so it hides with it.
+function setStage(html) {
+  $('daStage').innerHTML = `<div class="da-stage-card">${html}</div>`;
+  $('daBoardPanel').classList.add('da-staged');
+  $('daFloorPanel').style.display = 'none';
+}
+function showBoard() {
+  $('daBoardPanel').classList.remove('da-staged');
+  $('daFloorPanel').style.display = '';
+}
+
 function runActive() {
   return da.phase !== 'idle' && da.phase !== 'over';
 }
@@ -197,29 +211,54 @@ window.addEventListener('beforeunload', (e) => {
   e.returnValue = '';
 });
 
+function dayLabel(day) {
+  const d = new Date(`${day}T12:00:00Z`);
+  return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+}
+
+function floorChips(day, fromFloor, count, powerups) {
+  const chips = [];
+  for (let f = fromFloor; f < fromFloor + count; f++) {
+    const mode = modeForFloor(day, f);
+    chips.push(`
+      <div class="da-chip">
+        <span class="da-chip-floor">Floor ${f}</span>
+        <span class="da-chip-mode">${escapeHtml(DA_LABEL[mode])}</span>
+        <span class="da-chip-target">${escapeHtml(formatTarget(mode, targetFor(mode, f, powerups)))}</span>
+      </div>`);
+  }
+  return `<div class="da-chips">${chips.join('')}</div>`;
+}
+
+// "Your Run" panel under the leaderboard: totals, powerups, what's coming,
+// and every floor played so far.
 function renderStatusBox() {
+  const panel = $('daRunPanel');
+  if (da.phase === 'idle') { panel.style.display = 'none'; return; }
+  panel.style.display = '';
   const powerupHtml = da.powerups.length
-    ? da.powerups.map((id) => `<li><strong>${escapeHtml(POWERUPS[id].name)}</strong>${id === 'extra_life' && da.lifeUsed ? ' (used)' : ''}: ${escapeHtml(POWERUPS[id].desc)}</li>`).join('')
-    : '<li>None yet</li>';
-  const historyHtml = da.history.map((h) =>
-    `<li class="${h.cleared ? 'da-cleared' : 'da-missed'}">Floor ${h.floor}, ${escapeHtml(DA_LABEL[h.mode])}: ${escapeHtml(h.text)}</li>`).join('');
+    ? da.powerups.map((id) => `<li><strong>${escapeHtml(POWERUPS[id].name)}</strong>${id === 'extra_life' && da.lifeUsed ? ' (used)' : ''}<span>${escapeHtml(POWERUPS[id].desc)}</span></li>`).join('')
+    : '<li class="da-none">None yet</li>';
+  const upcoming = [];
+  if (da.phase !== 'over') {
+    for (let f = da.floor + 1; f < da.floor + 1 + UPCOMING_SHOWN; f++) {
+      const mode = modeForFloor(da.day, f);
+      upcoming.push(`<li><span class="da-run-floor">${f}</span>${escapeHtml(DA_LABEL[mode])}<span class="da-run-target">${escapeHtml(formatTarget(mode, targetFor(mode, f, da.powerups)))}</span></li>`);
+    }
+  }
+  // Only the latest floors, so a deep run doesn't stretch the panel forever.
+  const HISTORY_SHOWN = 6;
+  const hidden = Math.max(0, da.history.length - HISTORY_SHOWN);
+  const historyHtml = (hidden ? `<li class="da-none">${hidden} earlier floor${hidden === 1 ? '' : 's'}</li>` : '') + da.history.slice(hidden).map((h) =>
+    `<li class="${h.cleared ? 'da-cleared' : 'da-missed'}"><span class="da-run-floor">${h.floor}</span>${escapeHtml(DA_LABEL[h.mode])}<span class="da-run-target">${escapeHtml(h.text)}</span></li>`).join('');
   $('daStatus').innerHTML = `
     <div class="da-stat-row"><span>Floors cleared</span><strong>${da.floorsCleared}</strong></div>
     <div class="da-stat-row"><span>Total time</span><strong>${Engine.formatTime(da.totalMs)}</strong></div>
     <h4>Powerups</h4>
-    <ul class="da-list">${powerupHtml}</ul>
-    ${historyHtml ? `<h4>Floors</h4><ul class="da-list">${historyHtml}</ul>` : ''}
+    <ul class="da-run-list da-run-powerups">${powerupHtml}</ul>
+    ${upcoming.length ? `<h4>Up next</h4><ul class="da-run-list">${upcoming.join('')}</ul>` : ''}
+    ${historyHtml ? `<h4>Floors played</h4><ul class="da-run-list">${historyHtml}</ul>` : ''}
   `;
-  $('daStatus').style.display = da.phase === 'idle' ? 'none' : '';
-}
-
-function upcomingHtml(fromFloor) {
-  const items = [];
-  for (let f = fromFloor; f < fromFloor + UPCOMING_SHOWN; f++) {
-    const mode = modeForFloor(da.day, f);
-    items.push(`<li>Floor ${f}: <strong>${escapeHtml(DA_LABEL[mode])}</strong>, ${escapeHtml(formatTarget(mode, targetFor(mode, f, da.powerups)))}</li>`);
-  }
-  return `<ul class="da-list">${items.join('')}</ul>`;
 }
 
 // ---------- Idle / intro ----------
@@ -234,22 +273,53 @@ function formatCountdown(ms) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
+function resetLine() {
+  return `<p class="da-stage-reset">Next run unlocks in ${formatCountdown(msUntilNextDay())} (midnight UTC)</p>`;
+}
+
+const RULES_HTML = `
+  <ul class="da-stage-rules">
+    <li>Each floor is a minigame with a target score. Hit the target to move on. Miss it and your run is over.</li>
+    <li>Targets get harder the deeper you go.</li>
+    <li>Pick a powerup to start, and another after every ${POWERUP_EVERY} floors. Each one only helps certain minigames.</li>
+    <li>Floors your powerups don't affect still count toward that minigame's normal leaderboard.</li>
+    <li>Most floors cleared wins the day, with total time breaking ties. The winner gets 1 coin.</li>
+  </ul>`;
+
+function summaryHtml(floorsCleared, totalMs) {
+  return `
+    <div class="da-stage-stats">
+      <div><span class="da-stage-stat">${floorsCleared}</span><span class="da-stage-stat-label">floor${floorsCleared === 1 ? '' : 's'} cleared</span></div>
+      <div><span class="da-stage-stat">${Engine.formatTime(totalMs)}</span><span class="da-stage-stat-label">total time</span></div>
+    </div>`;
+}
+
 async function renderIdle() {
-  if (runActive()) return;
+  if (runActive() || da.phase === 'over') return;
   const user = Auth.getUser();
-  const resetText = `A new run unlocks in ${formatCountdown(msUntilNextDay())} (midnight UTC).`;
+  const today = utcToday();
+  const header = `
+    <div class="da-stage-date">${escapeHtml(dayLabel(today))}</div>
+    <h2 class="da-stage-title">Daily Minigame Attack</h2>`;
   if (!user) {
-    setPanel(`<p>Everyone gets the same floors today. Sign in (top right) to play. You get one attempt per day.</p><p class="da-muted">${resetText}</p>`);
-    setBanner("Today's Daily Attack");
+    setStage(`
+      ${header}
+      <p class="da-stage-lead">Clear as many minigames as you can, one floor at a time. Everyone plays the same floors today.</p>
+      <div class="da-stage-label">Today starts with</div>
+      ${floorChips(today, 1, 3, [])}
+      ${RULES_HTML}
+      <div class="da-stage-signin">Sign in (top right) to play today's run.</div>
+      ${resetLine()}
+    `);
     return;
   }
   const { data: row } = await supabaseClient
     .from('daily_attack_runs')
     .select('day, floors_cleared, total_ms, finished, floors')
     .eq('user_id', user.id)
-    .eq('day', utcToday())
+    .eq('day', today)
     .maybeSingle();
-  if (runActive()) return;
+  if (runActive() || da.phase === 'over') return;
   if (row && !row.finished) {
     // Started earlier and never finished (closed or refreshed mid-run) -
     // one attempt means that run is over; what was cleared still counts.
@@ -258,29 +328,36 @@ async function renderIdle() {
     row.interrupted = true;
   }
   if (row) {
-    setPanel(`
-      <p>${row.interrupted ? 'Your run was interrupted, so it ended there. ' : ''}You've played today's run: <strong>${row.floors_cleared} floor${row.floors_cleared === 1 ? '' : 's'} cleared</strong> in ${Engine.formatTime(row.total_ms)}.</p>
-      <p class="da-muted">${resetText}</p>
+    setStage(`
+      <div class="da-stage-date">${escapeHtml(dayLabel(today))}</div>
+      <h2 class="da-stage-title">You've played today</h2>
+      ${row.interrupted ? '<p class="da-stage-lead">Your run was interrupted, so it ended there. The floors you cleared still count.</p>' : ''}
+      ${summaryHtml(row.floors_cleared, row.total_ms)}
+      ${resetLine()}
     `);
-    setBanner("You've played today");
     return;
   }
-  setPanel(`
-    <p>Everyone gets the same floors today. Each floor is a minigame with a target. Hit it to go deeper. Miss it and your run is over.</p>
-    <p>Pick a powerup to start, and another after every ${POWERUP_EVERY} floors. <strong>You only get one attempt</strong>, so leaving mid-run ends it.</p>
-    <button type="button" id="daStartBtn">Start today's run</button>
-    <p class="da-muted">${resetText}</p>
+  setStage(`
+    ${header}
+    <p class="da-stage-lead">Clear as many minigames as you can, one floor at a time. Everyone plays the same floors today.</p>
+    <div class="da-stage-label">Today starts with</div>
+    ${floorChips(today, 1, 3, [])}
+    ${RULES_HTML}
+    <button type="button" id="daStartBtn" class="da-start-btn">Start Daily Run</button>
+    <p class="da-stage-warning">You can only play once per day. If you leave or refresh during your run, it ends there.</p>
+    ${resetLine()}
   `);
   $('daStartBtn').addEventListener('click', startDailyRun);
-  setBanner("Today's Daily Attack");
 }
 
 async function startDailyRun() {
   const btn = $('daStartBtn');
-  if (btn) btn.disabled = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Starting...'; }
   const { data: day, error } = await supabaseClient.rpc('start_daily_attack');
   if (error) {
-    setPanel(`<p>Could not start: ${escapeHtml(error.message)}</p>`);
+    if (btn) { btn.disabled = false; btn.textContent = 'Start Daily Run'; }
+    const warn = document.querySelector('.da-stage-warning');
+    if (warn) warn.textContent = `Could not start: ${error.message}`;
     return;
   }
   Object.assign(da, { day, floor: 0, powerups: [], lifeUsed: false, floorsCleared: 0, totalMs: 0, history: [], phase: 'picking' });
@@ -295,19 +372,20 @@ function showPick(pickIndex) {
   const options = powerupOptions(da.day, pickIndex, da.powerups);
   if (options.length === 0) { nextFloor(); return; }
   const nextFloorNum = da.floor + 1;
-  setBanner(pickIndex === 0 ? 'Choose your starting powerup' : `Floor ${da.floor} done! Choose a powerup`);
-  setPanel(`
-    <p>${pickIndex === 0 ? 'Pick one powerup to start with.' : 'Pick one more powerup.'} Coming up:</p>
-    ${upcomingHtml(nextFloorNum)}
+  setStage(`
+    <div class="da-stage-date">${pickIndex === 0 ? escapeHtml(dayLabel(da.day)) : `Floor ${da.floor} cleared`}</div>
+    <h2 class="da-stage-title">${pickIndex === 0 ? 'Choose your starting powerup' : 'Choose a powerup'}</h2>
+    <div class="da-stage-label">Coming up</div>
+    ${floorChips(da.day, nextFloorNum, UPCOMING_SHOWN, da.powerups)}
     <div class="da-pick">
       ${options.map((id) => `
         <button type="button" class="da-pick-card" data-id="${id}">
           <span class="da-pick-name">${escapeHtml(POWERUPS[id].name)}</span>
           <span class="da-pick-desc">${escapeHtml(POWERUPS[id].desc)}</span>
-          <span class="da-pick-modes">${POWERUPS[id].modes.length ? `Affects: ${POWERUPS[id].modes.map((m) => DA_LABEL[m]).join(', ')}` : 'Affects no minigame'}</span>
+          <span class="da-pick-modes">${POWERUPS[id].modes.length ? POWERUPS[id].modes.map((m) => DA_LABEL[m]).join(', ') : 'Any floor'}</span>
         </button>`).join('')}
     </div>
-    <p class="da-muted">A floor that none of your powerups affect still counts toward that minigame's normal leaderboard.</p>
+    <p class="da-stage-note">Floors your powerups affect won't count toward that minigame's normal leaderboard.</p>
   `);
   for (const card of document.querySelectorAll('.da-pick-card')) {
     card.addEventListener('click', () => {
@@ -318,20 +396,25 @@ function showPick(pickIndex) {
 }
 
 // ---------- Floors ----------
+function floorCardHtml(mode, target) {
+  const touching = touchingPowerups(mode, da.powerups);
+  return `
+    <div class="da-floor-kicker">Floor ${da.floor}</div>
+    <div class="da-floor-mode">${escapeHtml(DA_LABEL[mode])}</div>
+    <div class="da-floor-target">Target: ${escapeHtml(formatTarget(mode, target))}</div>
+    <p class="da-floor-note">${touching.length
+      ? `${touching.map((id) => escapeHtml(POWERUPS[id].name)).join(', ')} active. Won't count toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`
+      : `Counts toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`}</p>`;
+}
+
 function nextFloor() {
   da.floor++;
   da.phase = 'announcing';
   renderStatusBox();
   const mode = modeForFloor(da.day, da.floor);
   const target = targetFor(mode, da.floor, da.powerups);
-  const touching = touchingPowerups(mode, da.powerups);
-  setPanel(`
-    <p><strong>Floor ${da.floor}: ${escapeHtml(DA_LABEL[mode])}</strong></p>
-    <p>Target: ${escapeHtml(formatTarget(mode, target))}</p>
-    <p class="da-muted">${touching.length
-      ? `Powered up by ${touching.map((id) => escapeHtml(POWERUPS[id].name)).join(', ')}, so this floor won't count toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`
-      : `No powerups affect this floor, so it counts toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`}</p>
-  `);
+  showBoard();
+  setPanel(floorCardHtml(mode, target));
   setBanner(`Floor ${da.floor}: ${DA_LABEL[mode]}`);
 
   $('duelAnnouncementSub').textContent = `Floor ${da.floor}`;
@@ -406,13 +489,16 @@ async function onFloorFinished() {
 
   renderStatusBox();
   const pickDue = da.floor % POWERUP_EVERY === 0;
-  setPieceInfo(pickDue ? 'Pick your next powerup on the left.' : 'Press the button on the left for the next floor.');
+  setPieceInfo(cleared ? 'Floor cleared! Head to the next one on the left.' : 'Your Extra Life kept the run going.');
   setBanner(cleared ? `Floor ${da.floor} cleared!` : `Floor ${da.floor} missed. Extra Life used!`);
   setPanel(`
-    <p><strong>${cleared ? 'Cleared' : 'Missed'}</strong> ${escapeHtml(DA_LABEL[mode])}: ${escapeHtml(valueText)}</p>
-    ${savedByLife ? '<p>Your Extra Life kept the run going.</p>' : ''}
-    ${error ? `<p class="da-muted">Could not save this floor: ${escapeHtml(error.message)}</p>` : ''}
-    <button type="button" id="daNextBtn">${pickDue ? 'Choose a powerup' : `Go to floor ${da.floor + 1}`}</button>
+    ${floorCardHtml(mode, target)}
+    <div class="da-floor-result ${cleared ? 'da-floor-result-ok' : 'da-floor-result-miss'}">
+      <strong>${cleared ? 'Cleared' : 'Missed'}</strong> with ${escapeHtml(formatValue(mode, result))}
+      ${savedByLife ? '<div>Your Extra Life kept the run going.</div>' : ''}
+    </div>
+    ${error ? `<p class="da-floor-note">Could not save this floor: ${escapeHtml(error.message)}</p>` : ''}
+    <button type="button" id="daNextBtn" class="da-next-btn">${pickDue ? 'Choose a powerup' : `Go to floor ${da.floor + 1}`}</button>
   `);
   $('daNextBtn').addEventListener('click', () => {
     if (pickDue) showPick(da.floor / POWERUP_EVERY);
@@ -426,20 +512,32 @@ function setPieceInfo(text) {
   if (el) el.textContent = text;
 }
 
+// The run is over. The left card first shows how the last floor went, with
+// the final board still up, then the summary button swaps to the stage.
 function finishDailyRun(saveError) {
   da.phase = 'over';
   setPieceInfo('Your run for today is over.');
   Engine.setModifiers({});
   Engine.setSuppressSaves(false);
   renderStatusBox();
-  setBanner(`Run over: ${da.floorsCleared} floor${da.floorsCleared === 1 ? '' : 's'} cleared`);
   const last = da.history[da.history.length - 1];
+  const mode = last.mode;
+  setBanner(`Run over: ${da.floorsCleared} floor${da.floorsCleared === 1 ? '' : 's'} cleared`);
   setPanel(`
-    <p>Missed floor ${da.floor}, ${escapeHtml(DA_LABEL[last.mode])}: ${escapeHtml(last.text)}.</p>
-    <p><strong>${da.floorsCleared} floor${da.floorsCleared === 1 ? '' : 's'} cleared</strong> in ${Engine.formatTime(da.totalMs)}.</p>
-    ${saveError ? `<p class="da-muted">Could not save the last floor: ${escapeHtml(saveError.message)}</p>` : ''}
-    <p class="da-muted">Come back after midnight UTC for a new run.</p>
+    ${floorCardHtml(mode, targetFor(mode, da.floor, da.powerups))}
+    <div class="da-floor-result da-floor-result-miss"><strong>Missed.</strong> ${escapeHtml(last.text)}</div>
+    ${saveError ? `<p class="da-floor-note">Could not save the last floor: ${escapeHtml(saveError.message)}</p>` : ''}
+    <button type="button" id="daSummaryBtn" class="da-next-btn">See run summary</button>
   `);
+  $('daSummaryBtn').addEventListener('click', () => {
+    setStage(`
+      <div class="da-stage-date">${escapeHtml(dayLabel(da.day))}</div>
+      <h2 class="da-stage-title">Run over</h2>
+      <p class="da-stage-lead">You missed floor ${da.floor}, ${escapeHtml(DA_LABEL[mode])}.</p>
+      ${summaryHtml(da.floorsCleared, da.totalMs)}
+      ${resetLine()}
+    `);
+  }, { once: true });
 }
 
 // ---------- Leaderboards ----------

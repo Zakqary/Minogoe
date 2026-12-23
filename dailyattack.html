@@ -47,8 +47,11 @@
     <div class="duel-announcement-sub" id="daAnnouncementTarget"></div>
     <div class="duel-announcement-countdown" id="duelAnnouncementCountdown"></div>
   </div>
-  <div class="app singleplayer-app">
-    <div class="board-panel">
+  <div class="app singleplayer-app da-app">
+    <div class="board-panel da-staged" id="daBoardPanel">
+      <!-- Start screen / powerup picks / run summary. Shown in place of the
+           board whenever no floor is being played (dailyattack.js setStage()). -->
+      <div class="da-stage" id="daStage"><div class="da-stage-card"><p class="da-stage-lead">Loading...</p></div></div>
       <div class="board-wrapper">
         <canvas id="board"></canvas>
         <div class="mobile-rotate-btns">
@@ -65,10 +68,8 @@
     </div>
 
     <div class="side-panel">
-      <div class="online-panel">
-        <h3>Daily Minigame Attack</h3>
-        <div id="daPanel" class="da-panel">Loading...</div>
-        <div id="daStatus" class="da-status" style="display:none;"></div>
+      <div class="online-panel da-floor-panel" id="daFloorPanel" style="display:none;">
+        <div id="daPanel" class="da-panel"></div>
 
         <!-- Everything below is singleplayer.js's own per-mode UI (current
              piece, GodBot hand, curse panel, puzzle hand, ...), reused as-is
@@ -141,17 +142,6 @@
         </div>
       </div>
 
-      <div class="rules-panel">
-        <h3>How It Works</h3>
-        <ul>
-          <li>One run per day. Everyone gets the same floors, pieces and curses, and a new run unlocks at midnight UTC.</li>
-          <li>Each floor is a minigame with a target score. Hit the target to move on to the next floor. Miss it and your run is over. Targets get harder the deeper you go.</li>
-          <li>You pick a powerup before floor 1 and another after every 3rd floor. Each powerup only affects certain minigames.</li>
-          <li>If none of your powerups affect a floor, your score there still counts toward that minigame's normal leaderboard.</li>
-          <li>Today's leaderboard ranks by floors cleared, then by total time. Each day's winner gets 1 coin, and if there's a tie, everyone tied gets one. The All-Time board counts how many days each player finished 1st.</li>
-          <li>You only get one attempt. If you leave or refresh in the middle of a run, it ends there, but the floors you cleared still count.</li>
-        </ul>
-      </div>
     </div>
 
     <div class="right-panel">
@@ -166,6 +156,10 @@
           <h3 id="spLeaderboardTitle"></h3>
           <div id="spLeaderboard"></div>
         </div>
+      </div>
+      <div class="log-panel da-run-panel" id="daRunPanel" style="display:none;">
+        <h3>Your Run</h3>
+        <div id="daStatus"></div>
       </div>
     </div>
   </div>

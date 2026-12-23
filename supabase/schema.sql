@@ -6521,3 +6521,58 @@ as $$
   order by wins desc, p.username
   limit 20;
 $$;
+
+-- ---------- Phase 73: public recent-PB feed for the home page ----------
+
+-- personal_best_events stays unreadable directly (Phase 53) - this is a
+-- read-only window onto it for index.html's side columns (recent-pbs.js).
+-- Nothing here is private: every value is already public on that mode's
+-- leaderboard (singleplayer_runs is publicly readable).
+--
+-- Only each player's latest PB per mode, so someone improving five times
+-- in a row shows up once. board_rank is where that score stands against
+-- everyone ELSE's current best in the mode (1 = it beats or ties them all)
+-- - the player's own later improvements don't push it down. Higher is
+-- better for ascension/blight/godbot/gauntlet/minefield, lower for every
+-- other mode, matching singleplayer.js's refreshLeaderboard(); speedrun and
+-- puzzle keep their value in time_ms, every other mode in score.
+create index if not exists personal_best_events_achieved_idx on public.personal_best_events (achieved_at desc);
+
+create or replace function public.get_recent_personal_bests(p_limit integer default 30)
+returns table (
+  user_id uuid,
+  username text,
+  avatar_id text,
+  title_id text,
+  mode text,
+  value numeric,
+  achieved_at timestamptz,
+  board_rank bigint
+)
+language sql
+stable
+security definer set search_path = public
+as $$
+  with latest as (
+    select distinct on (e.user_id, e.mode) e.user_id, e.mode, e.value, e.achieved_at
+    from public.personal_best_events e
+    where e.achieved_at > now() - interval '30 days'
+    order by e.user_id, e.mode, e.achieved_at desc
+  )
+  select p.id, p.username, p.avatar_id, p.title_id, l.mode, l.value, l.achieved_at,
+         1 + (
+           select count(*) from public.singleplayer_runs r
+           where r.mode = l.mode and r.user_id <> l.user_id
+             and case
+                   when l.mode in ('ascension', 'blight', 'godbot', 'gauntlet', 'minefield')
+                     then r.score > l.value
+                   when l.mode in ('speedrun', 'puzzle')
+                     then r.time_ms < l.value
+                   else r.score < l.value
+                 end
+         ) as board_rank
+  from latest l
+  join public.profiles p on p.id = l.user_id
+  order by l.achieved_at desc
+  limit least(greatest(coalesce(p_limit, 30), 1), 60);
+$$;

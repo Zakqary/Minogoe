@@ -47,6 +47,17 @@
       <button id="resumeMatchBtn">Rejoin</button>
     </div>
 
+    <!-- Recent minigame personal bests flank the play card on wide screens
+         and stack under it on narrow ones - see recent-pbs.js. -->
+    <div class="lobby-main">
+    <aside class="pb-column pb-column-left" aria-label="Fresh personal bests">
+      <div class="pb-column-head">
+        <span class="pb-column-kicker">Minigames</span>
+        <h3>Fresh PBs</h3>
+      </div>
+      <div class="pb-feed" id="pbFeedFresh"><div class="pb-empty">Loading...</div></div>
+    </aside>
+
     <div class="play-card">
       <div class="play-tabs">
         <button type="button" class="play-tab active" id="playTabOnline" data-tab="online">Play Online</button>
@@ -135,6 +146,15 @@
           <button id="vsBotBtn" class="mode-btn">vs Bot</button>
         </div>
       </div>
+    </div>
+
+    <aside class="pb-column pb-column-right" aria-label="Leaderboard climbers">
+      <div class="pb-column-head">
+        <span class="pb-column-kicker">Top 10 finishes</span>
+        <h3>Leaderboard Climbers</h3>
+      </div>
+      <div class="pb-feed" id="pbFeedClimbers"><div class="pb-empty">Loading...</div></div>
+    </aside>
     </div>
 
     <div class="panel-row">
@@ -381,6 +401,7 @@
 <script src="mino-notify.js"></script>
 <script src="lobby.js"></script>
 <script src="ranked-period.js"></script>
+<script src="recent-pbs.js"></script>
 <script src="net.js"></script>
 <script src="net-ffa.js"></script>
 <script src="live-games.js"></script>

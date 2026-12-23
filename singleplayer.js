@@ -3699,7 +3699,13 @@ async function refreshQueueCounts() {
 // ---------- Init ----------
 updateModeUI();
 render();
-refreshLeaderboard();
+// singleplayer.html?mode=blitz opens straight onto that mode's tab (the home
+// page's recent-PB cards link here). Only on the minigames page itself -
+// duel.html/dailyattack.html pick their modes programmatically.
+const initialModeParam = typeof location !== 'undefined' && /singleplayer\.html$/.test(location.pathname)
+  && new URLSearchParams(location.search).get('mode');
+if (initialModeParam && MODE_TAB_IDS[initialModeParam]) setMode(initialModeParam);
+else refreshLeaderboard();
 refreshQueueCounts();
 setInterval(refreshQueueCounts, QUEUE_COUNT_POLL_MS);
 

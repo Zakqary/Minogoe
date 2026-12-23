@@ -199,10 +199,10 @@ window.addEventListener('beforeunload', (e) => {
 
 function renderStatusBox() {
   const powerupHtml = da.powerups.length
-    ? da.powerups.map((id) => `<li><strong>${escapeHtml(POWERUPS[id].name)}</strong>${id === 'extra_life' && da.lifeUsed ? ' (used)' : ''} - ${escapeHtml(POWERUPS[id].desc)}</li>`).join('')
+    ? da.powerups.map((id) => `<li><strong>${escapeHtml(POWERUPS[id].name)}</strong>${id === 'extra_life' && da.lifeUsed ? ' (used)' : ''}: ${escapeHtml(POWERUPS[id].desc)}</li>`).join('')
     : '<li>None yet</li>';
   const historyHtml = da.history.map((h) =>
-    `<li class="${h.cleared ? 'da-cleared' : 'da-missed'}">Floor ${h.floor} - ${escapeHtml(DA_LABEL[h.mode])}: ${escapeHtml(h.text)}</li>`).join('');
+    `<li class="${h.cleared ? 'da-cleared' : 'da-missed'}">Floor ${h.floor}, ${escapeHtml(DA_LABEL[h.mode])}: ${escapeHtml(h.text)}</li>`).join('');
   $('daStatus').innerHTML = `
     <div class="da-stat-row"><span>Floors cleared</span><strong>${da.floorsCleared}</strong></div>
     <div class="da-stat-row"><span>Total time</span><strong>${Engine.formatTime(da.totalMs)}</strong></div>
@@ -217,7 +217,7 @@ function upcomingHtml(fromFloor) {
   const items = [];
   for (let f = fromFloor; f < fromFloor + UPCOMING_SHOWN; f++) {
     const mode = modeForFloor(da.day, f);
-    items.push(`<li>Floor ${f}: <strong>${escapeHtml(DA_LABEL[mode])}</strong> - ${escapeHtml(formatTarget(mode, targetFor(mode, f, da.powerups)))}</li>`);
+    items.push(`<li>Floor ${f}: <strong>${escapeHtml(DA_LABEL[mode])}</strong>, ${escapeHtml(formatTarget(mode, targetFor(mode, f, da.powerups)))}</li>`);
   }
   return `<ul class="da-list">${items.join('')}</ul>`;
 }
@@ -239,7 +239,7 @@ async function renderIdle() {
   const user = Auth.getUser();
   const resetText = `A new run unlocks in ${formatCountdown(msUntilNextDay())} (midnight UTC).`;
   if (!user) {
-    setPanel(`<p>Everyone gets the same floors today. Sign in (top right) to play - you get one attempt per day.</p><p class="da-muted">${resetText}</p>`);
+    setPanel(`<p>Everyone gets the same floors today. Sign in (top right) to play. You get one attempt per day.</p><p class="da-muted">${resetText}</p>`);
     setBanner("Today's Daily Attack");
     return;
   }
@@ -266,8 +266,8 @@ async function renderIdle() {
     return;
   }
   setPanel(`
-    <p>Everyone gets the same floors today. Each floor is a minigame with a target - hit it to go deeper, miss it and your run is over.</p>
-    <p>Pick a powerup to start, and another after every ${POWERUP_EVERY} floors. <strong>You get one attempt</strong> - leaving mid-run ends it.</p>
+    <p>Everyone gets the same floors today. Each floor is a minigame with a target. Hit it to go deeper. Miss it and your run is over.</p>
+    <p>Pick a powerup to start, and another after every ${POWERUP_EVERY} floors. <strong>You only get one attempt</strong>, so leaving mid-run ends it.</p>
     <button type="button" id="daStartBtn">Start today's run</button>
     <p class="da-muted">${resetText}</p>
   `);
@@ -295,7 +295,7 @@ function showPick(pickIndex) {
   const options = powerupOptions(da.day, pickIndex, da.powerups);
   if (options.length === 0) { nextFloor(); return; }
   const nextFloorNum = da.floor + 1;
-  setBanner(pickIndex === 0 ? 'Choose your starting powerup' : `Floor ${da.floor} done - choose a powerup`);
+  setBanner(pickIndex === 0 ? 'Choose your starting powerup' : `Floor ${da.floor} done! Choose a powerup`);
   setPanel(`
     <p>${pickIndex === 0 ? 'Pick one powerup to start with.' : 'Pick one more powerup.'} Coming up:</p>
     ${upcomingHtml(nextFloorNum)}
@@ -329,8 +329,8 @@ function nextFloor() {
     <p><strong>Floor ${da.floor}: ${escapeHtml(DA_LABEL[mode])}</strong></p>
     <p>Target: ${escapeHtml(formatTarget(mode, target))}</p>
     <p class="da-muted">${touching.length
-      ? `Powered up by ${touching.map((id) => escapeHtml(POWERUPS[id].name)).join(', ')} - this floor won't count toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`
-      : `No powerups affect this floor - it counts toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`}</p>
+      ? `Powered up by ${touching.map((id) => escapeHtml(POWERUPS[id].name)).join(', ')}, so this floor won't count toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`
+      : `No powerups affect this floor, so it counts toward the ${escapeHtml(DA_LABEL[mode])} leaderboard.`}</p>
   `);
   setBanner(`Floor ${da.floor}: ${DA_LABEL[mode]}`);
 
@@ -407,9 +407,9 @@ async function onFloorFinished() {
   renderStatusBox();
   const pickDue = da.floor % POWERUP_EVERY === 0;
   setPieceInfo(pickDue ? 'Pick your next powerup on the left.' : 'Press the button on the left for the next floor.');
-  setBanner(cleared ? `Floor ${da.floor} cleared!` : `Floor ${da.floor} missed - Extra Life used`);
+  setBanner(cleared ? `Floor ${da.floor} cleared!` : `Floor ${da.floor} missed. Extra Life used!`);
   setPanel(`
-    <p><strong>${cleared ? 'Cleared' : 'Missed'}</strong> - ${escapeHtml(DA_LABEL[mode])}: ${escapeHtml(valueText)}</p>
+    <p><strong>${cleared ? 'Cleared' : 'Missed'}</strong> ${escapeHtml(DA_LABEL[mode])}: ${escapeHtml(valueText)}</p>
     ${savedByLife ? '<p>Your Extra Life kept the run going.</p>' : ''}
     ${error ? `<p class="da-muted">Could not save this floor: ${escapeHtml(error.message)}</p>` : ''}
     <button type="button" id="daNextBtn">${pickDue ? 'Choose a powerup' : `Go to floor ${da.floor + 1}`}</button>
@@ -432,10 +432,10 @@ function finishDailyRun(saveError) {
   Engine.setModifiers({});
   Engine.setSuppressSaves(false);
   renderStatusBox();
-  setBanner(`Run over - ${da.floorsCleared} floor${da.floorsCleared === 1 ? '' : 's'} cleared`);
+  setBanner(`Run over: ${da.floorsCleared} floor${da.floorsCleared === 1 ? '' : 's'} cleared`);
   const last = da.history[da.history.length - 1];
   setPanel(`
-    <p>Missed floor ${da.floor} - ${escapeHtml(DA_LABEL[last.mode])}: ${escapeHtml(last.text)}.</p>
+    <p>Missed floor ${da.floor}, ${escapeHtml(DA_LABEL[last.mode])}: ${escapeHtml(last.text)}.</p>
     <p><strong>${da.floorsCleared} floor${da.floorsCleared === 1 ? '' : 's'} cleared</strong> in ${Engine.formatTime(da.totalMs)}.</p>
     ${saveError ? `<p class="da-muted">Could not save the last floor: ${escapeHtml(saveError.message)}</p>` : ''}
     <p class="da-muted">Come back after midnight UTC for a new run.</p>
@@ -471,7 +471,7 @@ async function refreshTodayBoard() {
   container.innerHTML = `
     <table class="games-table">
       <thead><tr><th>#</th><th>Player</th><th>Floors</th><th>Time</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="4">Nobody has played today yet - be the first!</td></tr>'}</tbody>
+      <tbody>${rows || '<tr><td colspan="4">Nobody has played today yet. Be the first!</td></tr>'}</tbody>
     </table>`;
 }
 
@@ -488,7 +488,7 @@ async function refreshChampionsBoard() {
   }).join('');
   container.innerHTML = `
     <table class="games-table">
-      <thead><tr><th>#</th><th>Player</th><th>1st place days</th></tr></thead>
+      <thead><tr><th>#</th><th>Player</th><th>Days won</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="3">No finished days yet.</td></tr>'}</tbody>
     </table>`;
 }

@@ -144,12 +144,12 @@
       <div class="rules-panel">
         <h3>How It Works</h3>
         <ul>
-          <li>One run per day, and everyone gets the same floors, pieces and curses. A new run unlocks at midnight UTC.</li>
-          <li>Each floor is a minigame with a target score. Hit it to go down a floor - miss it and your run is over. Targets get harder the deeper you go.</li>
-          <li>Pick a powerup before floor 1 and another after every 3rd floor. Each powerup only changes certain minigames.</li>
-          <li>A floor none of your powerups affect still counts toward that minigame's normal leaderboard.</li>
-          <li>Ranked by floors cleared, then by total time. Each day's winner gets 1 coin (ties all get one), and the all-time board counts days finished in 1st place.</li>
-          <li>You get one attempt - leaving or refreshing mid-run ends it, keeping the floors you'd cleared.</li>
+          <li>One run per day. Everyone gets the same floors, pieces and curses, and a new run unlocks at midnight UTC.</li>
+          <li>Each floor is a minigame with a target score. Hit the target to move on to the next floor. Miss it and your run is over. Targets get harder the deeper you go.</li>
+          <li>You pick a powerup before floor 1 and another after every 3rd floor. Each powerup only affects certain minigames.</li>
+          <li>If none of your powerups affect a floor, your score there still counts toward that minigame's normal leaderboard.</li>
+          <li>Today's leaderboard ranks by floors cleared, then by total time. Each day's winner gets 1 coin, and if there's a tie, everyone tied gets one. The All-Time board counts how many days each player finished 1st.</li>
+          <li>You only get one attempt. If you leave or refresh in the middle of a run, it ends there, but the floors you cleared still count.</li>
         </ul>
       </div>
     </div>
@@ -158,7 +158,7 @@
       <div class="log-panel sp-leaderboard-panel">
         <div class="da-board-tabs">
           <button type="button" id="daTabToday" class="sp-mode-tab active">Today</button>
-          <button type="button" id="daTabChampions" class="sp-mode-tab">Most 1st Place Days</button>
+          <button type="button" id="daTabChampions" class="sp-mode-tab">All-Time</button>
         </div>
         <div id="daLeaderboard">Loading...</div>
         <!-- singleplayer.js's own per-mode leaderboard - kept, never shown. -->

@@ -125,6 +125,16 @@ h2, h3 {
   border-bottom-color: #b48ee0;
 }
 
+.site-nav a[href="dailyattack.html"] {
+  color: #4fb8d9;
+  text-shadow: 0 0 8px rgba(79, 184, 217, 0.55);
+}
+
+.site-nav a[href="dailyattack.html"]:hover {
+  color: #6ccbe8;
+  border-bottom-color: #4fb8d9;
+}
+
 .nav-search {
   position: relative;
   display: inline-flex;
@@ -4392,3 +4402,232 @@ body.in-duel .duel-frame-host {
 .da-board-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
 .da-board-tabs .sp-mode-tab { flex: 1; }
 .da-live { font-size: 11px; color: var(--success); margin-left: 4px; }
+
+/* ---------- Home page: recent minigame PBs beside the play card ----------
+   recent-pbs.js fills both columns. Each card takes its mode's color from
+   --pb-color (set inline per card). Wide screens: column | card | column.
+   Medium: the card on top, both columns side by side under it. Narrow:
+   everything stacked. */
+.lobby-main {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 250px) minmax(0, 560px) minmax(0, 250px);
+  grid-template-areas: "left card right";
+  justify-content: center;
+  align-items: start;
+  gap: 26px;
+}
+.lobby-main > .play-card { grid-area: card; }
+.lobby-main > .pb-column-left { grid-area: left; }
+.lobby-main > .pb-column-right { grid-area: right; }
+
+.pb-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pb-column-head {
+  padding: 2px 4px 4px;
+}
+.pb-column-right .pb-column-head { text-align: right; }
+
+.pb-column-kicker {
+  display: block;
+  font-size: 0.68rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.pb-column-head h3 {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.pb-column-left .pb-column-head h3 { text-shadow: 0 0 14px rgba(126, 201, 130, 0.35); }
+.pb-column-right .pb-column-head h3 { text-shadow: 0 0 14px rgba(230, 193, 74, 0.4); }
+
+.pb-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pb-card {
+  --pb-color: #a89db2;
+  position: relative;
+  display: block;
+  padding: 11px 14px 10px 17px;
+  border-radius: 14px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--pb-color) 16%, transparent), transparent 62%),
+    rgba(34, 31, 40, 0.82);
+  backdrop-filter: blur(10px);
+  border: 1px solid color-mix(in srgb, var(--pb-color) 30%, var(--border));
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+  text-decoration: none;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(6px);
+  animation: pb-card-in 0.4s ease-out forwards;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+/* The mode-colored strip down the card's left edge. */
+.pb-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--pb-color);
+  box-shadow: 0 0 12px var(--pb-color);
+}
+
+.pb-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--pb-color);
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--pb-color) 28%, transparent);
+}
+
+@keyframes pb-card-in {
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.pb-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pb-mode {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pb-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pb-rank {
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.04);
+}
+.pb-rank-gold {
+  color: #1d1a14;
+  background: linear-gradient(135deg, #f5d77a, #d9a83a);
+  border-color: #f5d77a;
+  box-shadow: 0 0 10px rgba(245, 215, 122, 0.55);
+}
+.pb-rank-silver {
+  color: #1d1c20;
+  background: linear-gradient(135deg, #e6e6ee, #a9a9b8);
+  border-color: #e6e6ee;
+}
+.pb-rank-bronze {
+  color: #1f150e;
+  background: linear-gradient(135deg, #e3a877, #b06f3f);
+  border-color: #e3a877;
+}
+
+.pb-value {
+  margin: 3px 0 6px;
+  line-height: 1.1;
+}
+
+.pb-value-big {
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  text-shadow: 0 0 14px color-mix(in srgb, var(--pb-color) 45%, transparent);
+}
+
+.pb-value-unit {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+
+.pb-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
+.pb-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-dim);
+}
+
+.pb-player-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pb-when {
+  flex-shrink: 0;
+  color: var(--text-faint);
+}
+
+.pb-empty {
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px dashed var(--border);
+  background: rgba(34, 31, 40, 0.6);
+  color: var(--text-faint);
+  font-size: 0.85rem;
+  text-align: center;
+}
+.pb-empty a { color: var(--accent); }
+
+@media (max-width: 1180px) {
+  .lobby-main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "card card"
+      "left right";
+    max-width: 560px;
+    margin: 0 auto;
+    row-gap: 22px;
+  }
+  .pb-column-right .pb-column-head { text-align: left; }
+  /* Fewer cards once the columns sit under the card, so the panels below
+     don't get pushed miles down the page. */
+  .pb-feed .pb-card:nth-child(n+5) { display: none; }
+}
+
+@media (max-width: 640px) {
+  .lobby-main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "card" "right" "left";
+  }
+  .pb-feed .pb-card:nth-child(n+4) { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pb-card { animation: none; opacity: 1; transform: none; }
+}
